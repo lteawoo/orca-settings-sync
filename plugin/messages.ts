@@ -37,6 +37,11 @@ export function resolveLocale(tag?: string): SupportedLocale {
   }
 }
 
+export function configuredLocale(language: unknown, autoLocale?: string): SupportedLocale {
+  if (language === 'auto') return resolveLocale(autoLocale)
+  return SUPPORTED_LOCALES.find(tag => tag === language) ?? 'en'
+}
+
 export function m(key: MessageKey, params: Record<string, string | number> = {}, locale?: string): string {
   const table = messages[resolveLocale(locale)]
   return table[key].replace(/\{(\w+)\}/g, (match, name: string) => Object.hasOwn(params, name) ? String(params[name]) : match)

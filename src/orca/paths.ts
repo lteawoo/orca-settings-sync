@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, resolve, win32 } from 'node:path'
 
 /**
  * Orca profile locations verified on macOS 1.4.280 and Windows 1.4.282.
@@ -64,18 +64,51 @@ export function resolveOrcaPaths(overrides: PathOverrides = {}): OrcaPaths {
   }
 }
 
+const linuxInstallDirs = ['/opt/Orca', '/usr/lib/orca']
+
+type AppLaunchOptions = {
+  platform?: NodeJS.Platform
+  env?: NodeJS.ProcessEnv
+  electron?: boolean
+  execPath?: string
+  exists?: (path: string) => boolean
+  isExecutable?: (path: string) => boolean
+}
+
+function isExecutableFile(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) return false
+    accessSync(path, constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
  * How to start the Orca desktop app again after applying. ORCA_APP overrides; inside a plugin worker
  * (Electron running as Node) the current executable is Orca itself.
  */
-export function orcaAppLaunch(): { command: string; args: string[] } | null {
-  if (process.env.ORCA_APP) return { command: process.env.ORCA_APP, args: [] }
-  if (process.versions.electron && /orca(\.exe)?$/i.test(process.execPath)) return { command: process.execPath, args: [] }
-  if (process.platform === 'win32') {
-    const exe = join(process.env.LOCALAPPDATA ?? '', 'Programs', 'orca', 'Orca.exe')
-    return existsSync(exe) ? { command: exe, args: [] } : null
+export function orcaAppLaunch({
+  platform = process.platform,
+  env = process.env,
+  electron = !!process.versions.electron,
+  execPath = process.execPath,
+  exists = existsSync,
+  isExecutable = isExecutableFile,
+}: AppLaunchOptions = {}): { command: string; args: string[] } | null {
+  if (env.ORCA_APP) return { command: env.ORCA_APP, args: [] }
+  if (electron && /orca(\.exe)?$/i.test(execPath)) return { command: execPath, args: [] }
+  if (platform === 'win32') {
+    const exe = win32.join(env.LOCALAPPDATA ?? '', 'Programs', 'orca', 'Orca.exe')
+    return exists(exe) ? { command: exe, args: [] } : null
   }
-  if (process.platform === 'darwin') return { command: 'open', args: ['-a', 'Orca'] }
+  if (platform === 'darwin') return { command: 'open', args: ['-a', 'Orca'] }
+  if (platform === 'linux') {
+    // Probe desktop bundle paths only, since the CLI has the same name.
+    const exe = linuxInstallDirs.map(dir => dir + '/orca').find(isExecutable)
+    if (exe) return { command: exe, args: [] }
+  }
   return null
 }
 
@@ -84,7 +117,7 @@ export function installedOrcaVersion(): string | null {
   const bundles: Record<string, string[]> = {
     win32: [join(process.env.LOCALAPPDATA ?? '', 'Programs', 'orca', 'resources')],
     darwin: ['/Applications/Orca.app/Contents/Resources', join(homedir(), 'Applications', 'Orca.app', 'Contents', 'Resources')],
-    linux: ['/opt/Orca/resources', '/usr/lib/orca/resources'],
+    linux: linuxInstallDirs.map(dir => join(dir, 'resources')),
   }
   for (const dir of bundles[process.platform] ?? []) {
     try {
