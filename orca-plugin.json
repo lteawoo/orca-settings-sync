@@ -12,8 +12,8 @@
   "license": "MIT",
   "cover": { "path": "images/cover.png", "alt": "Settings Sync with a preview of changes in Orca" },
   "screenshots": [
-    { "path": "images/review.png", "alt": "Korean panel showing outgoing terminal font size and incoming theme changes", "caption": "Review outgoing and incoming changes together before syncing." },
-    { "path": "images/conflict.png", "alt": "Korean conflict panel comparing One Dark with Solarized Dark", "caption": "Choose the device or storage value for each conflict." }
+    { "path": "images/review.png", "alt": "Panel showing outgoing terminal font size and incoming theme changes", "caption": "Review outgoing and incoming changes together before syncing." },
+    { "path": "images/conflict.png", "alt": "Conflict panel comparing One Dark with Solarized Dark", "caption": "Choose the device or storage value for each conflict." }
   ],
   "engines": { "orca": ">=1.4.259" },
   "main": "plugin/worker.ts",
@@ -44,7 +44,7 @@
         "type": "string",
         "enum": ["auto", "en", "ko", "ja", "zh-CN", "zh-TW", "es", "fr", "de", "pt-BR", "ru", "tr"],
         "enumLabels": ["Auto (follow Orca)", "English", "한국어", "日本語", "简体中文", "繁體中文", "Español", "Français", "Deutsch", "Português (Brasil)", "Русский", "Türkçe"],
-        "default": "auto"
+        "default": "en"
       },
       {
         "key": "autoSync",

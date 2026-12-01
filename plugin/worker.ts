@@ -285,7 +285,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   const log = (error: unknown) => { if (!disposed) orca.log(String(error)) }
 
   function locale(): SupportedLocale {
-    return SUPPORTED_LOCALES.find(tag => tag === language) ?? resolveLocale(panelLocale ?? systemLocale)
+    if (language === 'auto') return resolveLocale(panelLocale ?? systemLocale)
+    return SUPPORTED_LOCALES.find(tag => tag === language) ?? 'en'
   }
 
   function payload(state: WorkerState): SyncStatusPayload {

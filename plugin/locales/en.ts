@@ -28,7 +28,7 @@ export const en = {
   badgeSyncing: 'Syncing',
   badgeSynced: 'In sync',
   badgeWaiting: '{count} waiting',
-  badgeConflicts: '{count} conflicts',
+  badgeConflicts: 'Conflicts: {count}',
   badgeError: 'Error',
   moreSync: 'More sync actions',
   overwritePreviewTitle: 'Preview overwrite',

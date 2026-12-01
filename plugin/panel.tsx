@@ -9,7 +9,7 @@ import {
 } from './protocol.ts'
 
 const status = atom<SyncStatusPayload | null>(null)
-const activeLocale = () => read(status)?.locale ?? resolveLocale(env.locale)
+const activeLocale = () => read(status)?.locale ?? 'en'
 const t = (key: MessageKey, params?: Record<string, string | number>) => m(key, params, activeLocale())
 const requesting = atom(false)
 const requestError = atom('')
