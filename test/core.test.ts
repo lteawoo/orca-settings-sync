@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { merge3 } from '../src/core/merge3.ts'
+import { applyOverlay, applyPortable, extractPortable, unclassifiedKeys, type Rules } from '../src/core/rules.ts'
+import { scanForSecrets } from '../src/core/secrets.ts'
+import { planPending, withPending, type Snapshot } from '../src/core/snapshot.ts'
+import { parseElapsed } from '../src/orca/process.ts'
+
+const local = () => 'local' as const
+
+test('merge3: one-sided changes merge without conflicts, including additions and deletions', () => {
+  const base = { a: 1, b: 1, c: 1, nested: { x: 1, y: 1 } }
+  const mine = { a: 2, b: 1, nested: { x: 2, y: 1 }, added: true } // a changed, c deleted, nested.x changed
+  const theirs = { a: 1, b: 3, c: 1, nested: { x: 1, y: 3 } } // b changed, nested.y changed
+  const { value, conflicts } = merge3(base, mine, theirs, local)
+  assert.deepEqual(conflicts, [])
+  assert.deepEqual(value, { a: 2, b: 3, nested: { x: 2, y: 3 }, added: true })
+})
+
+test('merge3: both sides changing a value differently is a conflict, decided by the caller', () => {
+  const out = merge3({ theme: 'dark' }, { theme: 'light' }, { theme: 'solarized' }, () => 'remote')
+  assert.equal(out.conflicts.length, 1)
+  assert.deepEqual(out.conflicts[0]?.path, ['theme'])
+  assert.deepEqual(out.value, { theme: 'solarized' })
+})
+
+test('merge3: without a base (first sync) only differing values conflict', () => {
+  const out = merge3(undefined, { a: 1, b: 2, onlyLocal: 1 }, { a: 1, b: 3, onlyRemote: 1 }, local)
+  assert.deepEqual(out.conflicts.map((c) => c.path), [['b']])
+  assert.deepEqual(out.value, { a: 1, b: 2, onlyLocal: 1, onlyRemote: 1 })
+})
+
+test('merge3: arrays are atomic', () => {
+  const out = merge3({ l: [1] }, { l: [1, 2] }, { l: [1, 3] }, local)
+  assert.equal(out.conflicts.length, 1)
+})
+
+const rules: Rules = {
+  settings: {
+    sync: ['theme', 'notifications'],
+    excludePaths: ['notifications.customSoundPath'],
+    ignore: ['workspaceDir'],
+    ignorePatterns: ['Migrated'],
+  },
+  ui: { sync: ['uiZoomLevel'], reportUnclassified: false },
+}
+
+test('rules: portable extraction drops machine-specific values; applying keeps them', () => {
+  const doc = { theme: 'dark', workspaceDir: 'C:/x', notifications: { enabled: true, customSoundPath: 'C:/a.wav' } }
+  const portable = extractPortable(doc, rules.settings)
+  assert.deepEqual(portable, { theme: 'dark', notifications: { enabled: true } })
+
+  const applied = applyPortable(doc, { theme: 'light', notifications: { enabled: false }, future: 1 }, rules.settings)
+  assert.deepEqual(applied.document, { theme: 'light', workspaceDir: 'C:/x', notifications: { enabled: false, customSoundPath: 'C:/a.wav' } })
+  assert.deepEqual(Object.keys(applied.document), Object.keys(doc), 'document key order is kept')
+})
+
+test('rules: overlay adds and removes synced keys; unclassified ignores known and patterned keys', () => {
+  const merged = applyOverlay(rules, { settings: { sync: ['fontSize'], unsync: ['theme'] } })
+  assert.deepEqual(merged.settings.sync, ['notifications', 'fontSize'])
+  assert.ok(merged.settings.ignore?.includes('theme'))
+  assert.deepEqual(unclassifiedKeys({ theme: 1, workspaceDir: 1, fooMigrated: 1, brandNew: 1 }, rules.settings), ['brandNew'])
+})
+
+test('secrets: catches token names and values, lets boolean flags through', () => {
+  assert.deepEqual(scanForSecrets({ claudeOAuthUsageEnabled: true, apiKeyConfigured: false, opencodeSessionCookie: '' }), [])
+  assert.equal(scanForSecrets({ env: { GITHUB_TOKEN: 'abc' } }).length, 1)
+  assert.equal(scanForSecrets({ args: ['--key', 'ghp_0123456789abcdefghijABCDEFGHIJ'] }).length, 1)
+})
+
+const snap = (settings: Snapshot['settings']): Snapshot => ({ settings, ui: {}, plugins: { catalogs: {}, plugins: {} } })
+
+test('pending: valid changes overlay the actual state; local edits made meanwhile win', () => {
+  const actual = snap({ theme: 'dark', fontSize: 16 })
+  const pending = { createdAt: '', changes: planPending(actual, snap({ theme: 'light', fontSize: 14 })) }
+
+  const untouched = withPending(actual, pending)
+  assert.deepEqual(untouched.snapshot.settings, { theme: 'light', fontSize: 14 })
+  assert.equal(untouched.outstanding.length, 2)
+
+  const userEdited = withPending(snap({ theme: 'dark', fontSize: 18 }), pending)
+  assert.deepEqual(userEdited.snapshot.settings, { theme: 'light', fontSize: 18 })
+
+  const alreadyApplied = withPending(snap({ theme: 'light', fontSize: 14 }), pending)
+  assert.equal(alreadyApplied.outstanding.length, 0)
+})
+
+test('process: parses ps etime formats', () => {
+  assert.equal(parseElapsed('05:07'), 307_000)
+  assert.equal(parseElapsed('01:00:00'), 3_600_000)
+  assert.equal(parseElapsed('2-00:00:01'), 172_801_000)
+  assert.equal(parseElapsed('bogus'), null)
+})

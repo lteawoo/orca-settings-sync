@@ -1,0 +1,33 @@
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { isObject, writeTextFile, type JsonObject } from '../core/json.ts'
+
+/**
+ * ~/.orca/keybindings.json is a user-edited file: `{ version, keybindings, platforms: { darwin,
+ * linux, win32 } }`. Per-platform bindings live in one file, so it syncs across operating systems
+ * as is. Orca reads it at start-up, so changes land on the next launch.
+ */
+
+export function readKeybindings(file: string): JsonObject | undefined {
+  if (!existsSync(file)) return undefined
+  const value: unknown = JSON.parse(readFileSync(file, 'utf8'))
+  if (!isObject(value)) throw new Error(`${file} is not a JSON object`)
+  return value
+}
+
+/** Same formatting Orca uses when it saves the file. */
+export function writeKeybindings(file: string, value: JsonObject | undefined): void {
+  if (value === undefined) {
+    if (existsSync(file)) rmSync(file)
+    return
+  }
+  writeTextFile(file, `${JSON.stringify(value, null, 2)}\n`)
+}
+
+export function backupKeybindings(file: string, targetDir: string): string | null {
+  if (!existsSync(file)) return null
+  mkdirSync(targetDir, { recursive: true })
+  const target = join(targetDir, 'keybindings.json')
+  copyFileSync(file, target)
+  return target
+}

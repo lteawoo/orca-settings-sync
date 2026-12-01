@@ -1,0 +1,288 @@
+import { formatPath, leafChanges, type JsonObject, type LeafChange } from '../core/json.ts'
+import { packageVersion } from '../core/package-root.ts'
+import { merge3, type Conflict, type ConflictDecider } from '../core/merge3.ts'
+import {
+  applyOverlay,
+  applyPortable,
+  DOMAINS,
+  extractPortable,
+  loadDefaultRules,
+  unclassifiedKeys,
+  type Domain,
+  type Rules,
+} from '../core/rules.ts'
+import { scanForSecrets, type SecretFinding } from '../core/secrets.ts'
+import {
+  planPending,
+  readStorageOverlay,
+  readStorageSnapshot,
+  snapshotTree,
+  treeSnapshot,
+  withPending,
+  writeStorageSnapshot,
+  type PendingChange,
+  type PluginSource,
+  type PluginsState,
+  type Snapshot,
+  type StorageMeta,
+} from '../core/snapshot.ts'
+import { backupKeybindings, readKeybindings, writeKeybindings } from '../orca/keybindings.ts'
+import { installedOrcaVersion, type OrcaPaths } from '../orca/paths.ts'
+import { readPluginsState } from '../orca/plugins.ts'
+import { findRunningOrca, type OrcaHolder } from '../orca/process.ts'
+import { backupDatabase, readDocuments, writeDocuments } from '../orca/profile-db.ts'
+import { PushRejectedError, type PublishResult, type Storage } from '../storage/storage.ts'
+import type { ToolState } from './state.ts'
+
+/**
+ * The sync engine. It prints nothing and asks nothing: callers (the CLI today, an Orca plugin later)
+ * decide how to present plans, resolve conflicts and confirm.
+ *
+ *   prepare()   refresh the storage and read storage, base, pending and this machine
+ *   merge()     three-way merge into a plan (pure)
+ *   execute()   publish the merged snapshot, record the new base, apply or queue local changes
+ *   applyPending()  land queued changes in Orca's database and keybindings once Orca is closed
+ */
+
+export type EngineContext = {
+  paths: OrcaPaths
+  storage: Storage
+  state: ToolState
+}
+
+export const TOOL_VERSION: string = packageVersion()
+
+// ---------------------------------------------------------------- reading this machine
+
+export type LocalState = {
+  documents: Map<Domain, JsonObject>
+  /** What Orca has right now. */
+  actual: Snapshot
+  /** `actual` with still-valid pending changes applied: what this machine is committed to. */
+  effective: Snapshot
+  outstanding: PendingChange[]
+  unclassified: Record<Domain, string[]>
+}
+
+export function readLocal(ctx: EngineContext, rules: Rules): LocalState {
+  const documents = readDocuments(ctx.paths, DOMAINS) as Map<Domain, JsonObject>
+  const keybindings = readKeybindings(ctx.paths.keybindingsFile)
+  const actual: Snapshot = {
+    settings: extractPortable(documents.get('settings') ?? {}, rules.settings),
+    ui: extractPortable(documents.get('ui') ?? {}, rules.ui),
+    ...(keybindings ? { keybindings } : {}),
+    plugins: readPluginsState(ctx.paths),
+  }
+  const { snapshot: effective, outstanding } = withPending(actual, ctx.state.readPending(ctx.paths.profileId))
+  const unclassified = {} as Record<Domain, string[]>
+  for (const domain of DOMAINS) unclassified[domain] = unclassifiedKeys(documents.get(domain) ?? {}, rules[domain])
+  return { documents, actual, effective, outstanding, unclassified }
+}
+
+// ---------------------------------------------------------------- prepare + merge
+
+export type SyncInputs = {
+  rules: Rules
+  local: LocalState
+  remote: Snapshot | null
+  remoteMeta: StorageMeta | null
+  base: Snapshot | null
+}
+
+export function prepare(ctx: EngineContext): SyncInputs {
+  ctx.storage.refresh()
+  const stored = readStorageSnapshot(ctx.storage.dir)
+  const rules = applyOverlay(loadDefaultRules(), readStorageOverlay(ctx.storage.dir))
+  return {
+    rules,
+    local: readLocal(ctx, rules),
+    remote: stored?.snapshot ?? null,
+    remoteMeta: stored?.meta ?? null,
+    base: ctx.state.readBase(ctx.paths.profileId),
+  }
+}
+
+export type SyncPlan = SyncInputs & {
+  merged: Snapshot
+  conflicts: Conflict[]
+  /** Changes this machine's Orca will receive (from what it has now). */
+  incoming: LeafChange[]
+  /** Changes the storage will receive. */
+  outgoing: LeafChange[]
+  /** First sync of this machine against a storage that already has data. */
+  firstSync: boolean
+}
+
+export function merge(inputs: SyncInputs, decide: ConflictDecider): SyncPlan {
+  const localTree = snapshotTree(inputs.local.effective)
+  const remoteTree = inputs.remote ? snapshotTree(inputs.remote) : undefined
+  const baseTree = inputs.base ? snapshotTree(inputs.base) : undefined
+  // An empty storage simply takes this machine's state.
+  const outcome = remoteTree === undefined ? { value: localTree, conflicts: [] } : merge3(baseTree, localTree, remoteTree, decide)
+  const merged = treeSnapshot(outcome.value)
+  const mergedTree = snapshotTree(merged)
+  return {
+    ...inputs,
+    merged,
+    conflicts: outcome.conflicts,
+    incoming: leafChanges(snapshotTree(inputs.local.actual), mergedTree),
+    outgoing: remoteTree === undefined ? leafChanges({}, mergedTree) : leafChanges(remoteTree, mergedTree),
+    firstSync: inputs.base === null && inputs.remote !== null,
+  }
+}
+
+// ---------------------------------------------------------------- execute
+
+export class SecretsFoundError extends Error {
+  readonly findings: SecretFinding[]
+  constructor(findings: SecretFinding[]) {
+    super('Values that look like secrets were found; nothing was published.')
+    this.findings = findings
+  }
+}
+
+export type ExecuteResult = {
+  published: PublishResult | null
+  apply: ApplyOutcome
+}
+
+export function execute(ctx: EngineContext, plan: SyncPlan, options: { applyLocal: boolean }): ExecuteResult {
+  const findings = scanForSecrets({ settings: plan.merged.settings, ui: plan.merged.ui, keybindings: plan.merged.keybindings })
+  if (findings.length > 0) throw new SecretsFoundError(findings)
+
+  let published: PublishResult | null = null
+  if (plan.remote === null || plan.outgoing.length > 0) {
+    writeStorageSnapshot(ctx.storage.dir, plan.merged, { orcaVersion: installedOrcaVersion(), tool: `orca-settings-sync@${TOOL_VERSION}` })
+    published = ctx.storage.publish(commitMessage(plan))
+  }
+
+  // Order matters: pending before base. With base updated but no pending, the next sync would read
+  // this machine's not-yet-applied values as local edits and push them back.
+  ctx.state.writePending(ctx.paths.profileId, {
+    createdAt: new Date().toISOString(),
+    changes: planPending(plan.local.actual, plan.merged),
+  })
+  ctx.state.writeBase(ctx.paths.profileId, plan.merged)
+
+  const apply = options.applyLocal ? applyPending(ctx, plan.rules) : summarizePending(ctx, plan.rules)
+  return { published, apply }
+}
+
+function commitMessage(plan: SyncPlan): string {
+  const areas = [...new Set(plan.outgoing.map((c) => c.path[0]))].join(', ') || 'initial snapshot'
+  return `sync: update ${areas}`
+}
+
+/** How often a sync restarts after the remote moved under it. */
+export const MAX_PUBLISH_ATTEMPTS = 3
+export { PushRejectedError }
+
+// ---------------------------------------------------------------- applying to Orca
+
+export type PluginPlan = {
+  install: { key: string; source: PluginSource }[]
+  uninstall: string[]
+  addCatalogs: { url: string; ref: string }[]
+  /** Plugins installed from a local folder elsewhere; they cannot be installed from here. */
+  manual: string[]
+}
+
+export type ApplyOutcome = {
+  /** deferred: the caller chose not to apply now; blocked: Orca is running. */
+  status: 'applied' | 'nothing' | 'blocked' | 'deferred'
+  blockedBy: OrcaHolder[]
+  /** Settings, UI and keybinding changes still waiting for Orca to close. */
+  waiting: PendingChange[]
+  /** Keys this Orca version does not know; they stay in sync but cannot be applied here. */
+  unsupported: string[]
+  plugins: PluginPlan
+  backupDir?: string
+  revision?: number
+}
+
+function isFileChange(change: PendingChange): boolean {
+  return change.path[0] !== 'plugins'
+}
+
+function unsupportedPaths(local: LocalState, changes: PendingChange[]): Set<string> {
+  const out = new Set<string>()
+  for (const c of changes) {
+    const [domain, key] = c.path
+    if ((domain === 'settings' || domain === 'ui') && key !== undefined && !(key in (local.documents.get(domain) ?? {}))) {
+      out.add(formatPath([domain, key]))
+    }
+  }
+  return out
+}
+
+export function pluginPlan(actual: PluginsState, target: PluginsState): PluginPlan {
+  const plan: PluginPlan = { install: [], uninstall: [], addCatalogs: [], manual: [] }
+  for (const [url, { ref }] of Object.entries(target.catalogs)) if (!(url in actual.catalogs)) plan.addCatalogs.push({ url, ref })
+  for (const [key, { source }] of Object.entries(target.plugins)) {
+    if (key in actual.plugins || source.kind === 'bundled') continue
+    if (source.kind === 'local') plan.manual.push(key)
+    else plan.install.push({ key, source })
+  }
+  for (const [key, { source }] of Object.entries(actual.plugins)) {
+    if (!(key in target.plugins) && source.kind !== 'bundled') plan.uninstall.push(key)
+  }
+  return plan
+}
+
+function summarize(local: LocalState): Pick<ApplyOutcome, 'waiting' | 'unsupported' | 'plugins'> {
+  const unsupported = unsupportedPaths(local, local.outstanding)
+  return {
+    waiting: local.outstanding.filter((c) => isFileChange(c) && !unsupported.has(formatPath(c.path.slice(0, 2)))),
+    unsupported: [...unsupported],
+    plugins: pluginPlan(local.actual.plugins, local.effective.plugins),
+  }
+}
+
+/** Re-reads this machine, drops pending changes that are done or overtaken, and reports the rest. */
+function record(ctx: EngineContext, rules: Rules, status: ApplyOutcome['status'], extra: Partial<ApplyOutcome> = {}): ApplyOutcome {
+  const local = readLocal(ctx, rules)
+  ctx.state.writePending(ctx.paths.profileId, { createdAt: new Date().toISOString(), changes: local.outstanding })
+  return { status, blockedBy: [], ...summarize(local), ...extra }
+}
+
+/** Reports pending changes without touching Orca. */
+export function summarizePending(ctx: EngineContext, rules: Rules = currentRules(ctx)): ApplyOutcome {
+  const outcome = record(ctx, rules, 'deferred')
+  return outcome.waiting.length === 0 ? { ...outcome, status: 'nothing' } : outcome
+}
+
+/**
+ * Lands pending settings, UI and keybinding changes in Orca, if Orca is closed. Plugin changes stay
+ * pending until installed through the Orca CLI (see pluginPlan); they resolve themselves once done.
+ */
+export function applyPending(ctx: EngineContext, rules: Rules = currentRules(ctx)): ApplyOutcome {
+  const local = readLocal(ctx, rules)
+  const { waiting } = summarize(local)
+  if (waiting.length === 0) return record(ctx, rules, 'nothing')
+
+  const blockedBy = findRunningOrca(ctx.paths).filter((h) => h.blocking)
+  if (blockedBy.length > 0) return record(ctx, rules, 'blocked', { blockedBy })
+
+  const backupDir = ctx.state.backupDir()
+  backupDatabase(ctx.paths, backupDir)
+  const touched = new Set(waiting.map((c) => c.path[0]))
+
+  const replacements = (['settings', 'ui'] as const)
+    .filter((domain) => touched.has(domain))
+    .map((domain) => ({
+      domain,
+      value: applyPortable(local.documents.get(domain) ?? {}, local.effective[domain], rules[domain]).document,
+    }))
+  const revision = replacements.length > 0 ? writeDocuments(ctx.paths, replacements).revision : undefined
+
+  if (touched.has('keybindings')) {
+    backupKeybindings(ctx.paths.keybindingsFile, backupDir)
+    writeKeybindings(ctx.paths.keybindingsFile, local.effective.keybindings)
+  }
+  return record(ctx, rules, 'applied', { backupDir, ...(revision !== undefined ? { revision } : {}) })
+}
+
+/** Rules for commands that run without a sync (e.g. `apply`): defaults plus the stored overlay. */
+export function currentRules(ctx: EngineContext): Rules {
+  return applyOverlay(loadDefaultRules(), readStorageOverlay(ctx.storage.dir))
+}

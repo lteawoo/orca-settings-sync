@@ -1,0 +1,39 @@
+{
+  "name": "orca-settings-sync",
+  "version": "0.1.0",
+  "description": "Sync Orca settings, keybindings and plugins across machines through a git repo or folder you own. Unofficial.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "orca-sync": "dist/src/cli/main.js"
+  },
+  "exports": {
+    "./engine": "./dist/src/engine/engine.js"
+  },
+  "files": [
+    "dist/src",
+    "rules",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "orca",
+    "settings-sync",
+    "dotfiles",
+    "cli"
+  ],
+  "scripts": {
+    "dev": "node --disable-warning=ExperimentalWarning src/cli/main.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.ts\"",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  }
+}
