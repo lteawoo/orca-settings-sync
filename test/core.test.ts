@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { merge3 } from '../src/core/merge3.ts'
 import { applyOverlay, applyPortable, extractPortable, unclassifiedKeys, type Rules } from '../src/core/rules.ts'
 import { scanForSecrets } from '../src/core/secrets.ts'
-import { planPending, withPending, type Snapshot } from '../src/core/snapshot.ts'
+import { oldestSince, planPending, withPending, type Snapshot } from '../src/core/snapshot.ts'
 import { parseElapsed } from '../src/orca/process.ts'
 
 const local = () => 'local' as const
@@ -90,4 +90,14 @@ test('process: parses ps etime formats', () => {
   assert.equal(parseElapsed('01:00:00'), 3_600_000)
   assert.equal(parseElapsed('2-00:00:01'), 172_801_000)
   assert.equal(parseElapsed('bogus'), null)
+})
+
+test('pending: re-planning keeps the original start time of an unchanged change', () => {
+  const actual = snap({ theme: 'dark', fontSize: 16 })
+  const first = { createdAt: '', changes: planPending(actual, snap({ theme: 'light', fontSize: 16 }), null, new Date('2026-01-01T00:00:00Z')) }
+  const again = planPending(actual, snap({ theme: 'light', fontSize: 14 }), first, new Date('2026-02-01T00:00:00Z'))
+  const since = Object.fromEntries(again.map((c) => [c.path.join('.'), c.since]))
+  assert.equal(since['settings.theme'], '2026-01-01T00:00:00.000Z', 'same change keeps its age')
+  assert.equal(since['settings.fontSize'], '2026-02-01T00:00:00.000Z', 'new change starts now')
+  assert.equal(oldestSince(again)?.toISOString(), '2026-01-01T00:00:00.000Z')
 })

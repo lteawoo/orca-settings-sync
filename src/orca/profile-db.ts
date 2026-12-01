@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { JsonObject } from '../core/json.ts'
@@ -148,6 +148,40 @@ export function writeDocuments(paths: OrcaPaths, replacements: readonly Document
   } finally {
     db.close()
   }
+}
+
+/**
+ * Reads the documents back the way Orca validates them: the stored hash must match the payload, the
+ * revision must not run ahead of the profile's, and the content must be what we meant to write.
+ * Returns the problems found (empty when everything checks out).
+ */
+export function verifyDocuments(paths: OrcaPaths, expected: readonly DocumentReplacement[], revision: number): string[] {
+  const db = openDatabase(paths, true)
+  try {
+    const problems: string[] = []
+    const meta = db.prepare('SELECT value FROM profile_state_meta WHERE key = ?').get(META_REVISION_KEY) as { value: string } | undefined
+    if (Number(meta?.value) !== revision) problems.push(`profile revision is ${meta?.value}, expected ${revision}`)
+    const stmt = db.prepare('SELECT payload, revision, content_hash FROM profile_state_documents WHERE domain = ?')
+    for (const { domain, value } of expected) {
+      const row = stmt.get(domain) as { payload: string; revision: number; content_hash: string } | undefined
+      if (!row) {
+        problems.push(`${domain}: missing`)
+        continue
+      }
+      if (sha256Hex(row.payload) !== row.content_hash) problems.push(`${domain}: content hash mismatch`)
+      if (row.revision !== revision) problems.push(`${domain}: revision ${row.revision}, expected ${revision}`)
+      if (row.payload !== JSON.stringify(value)) problems.push(`${domain}: content differs from what was written`)
+    }
+    return problems
+  } finally {
+    db.close()
+  }
+}
+
+/** Puts a backupDatabase() copy back. Only while Orca is closed. */
+export function restoreDatabase(paths: OrcaPaths, backupFile: string): void {
+  for (const suffix of ['-wal', '-shm', '-journal']) rmSync(`${paths.databaseFile}${suffix}`, { force: true })
+  copyFileSync(backupFile, paths.databaseFile)
 }
 
 /** A consistent single-file copy (VACUUM INTO). */

@@ -7,9 +7,12 @@ import { parseArgs } from 'node:util'
 import { formatPath, preview, type LeafChange } from '../core/json.ts'
 import { conflictKey, deciderFrom, type ConflictDecider, type Side } from '../core/merge3.ts'
 import { DOMAINS } from '../core/rules.ts'
-import { readStorageSnapshot } from '../core/snapshot.ts'
+import { oldestSince, readStorageSnapshot, type PendingChange } from '../core/snapshot.ts'
 import {
   applyPending,
+  ApplyVerificationError,
+  discardPending,
+  STALE_PENDING_DAYS,
   execute,
   MAX_PUBLISH_ATTEMPTS,
   merge,
@@ -21,7 +24,7 @@ import {
   type EngineContext,
   type SyncPlan,
 } from '../engine/engine.ts'
-import { ToolState, type ToolConfig } from '../engine/state.ts'
+import { toolHome, ToolState, type ToolConfig } from '../engine/state.ts'
 import { resolveOrcaPaths } from '../orca/paths.ts'
 import {
   cliError,
@@ -40,6 +43,7 @@ type Flags = {
   apply: boolean
   applyOnExit: boolean
   wait: boolean
+  discard: boolean
 }
 
 // ---------------------------------------------------------------- prompts
@@ -109,16 +113,36 @@ function printApply(outcome: ApplyOutcome): void {
       console.log(t('deferred', { count: outcome.waiting.length }))
     }
   }
+  warnIfStale(outcome.waiting)
   if (outcome.unsupported.length > 0) console.log(t('unsupported', { keys: outcome.unsupported.join(', ') }))
   const p = outcome.plugins
   const install = p.install.length + p.addCatalogs.length
   if (install + p.uninstall.length > 0) console.log(t('pluginsPending', { install, uninstall: p.uninstall.length }))
 }
 
+/** Lists waiting changes as "path: now → after apply", with how long each has waited. */
+function printWaiting(changes: readonly PendingChange[]): void {
+  if (changes.length === 0) return
+  const oldest = oldestSince(changes)
+  console.log(`\n■ ${t('waitingHeading', { count: changes.length, since: oldest ? oldest.toISOString() : '?' })}`)
+  for (const c of changes) {
+    console.log(t('changeLine', { path: formatPath(c.path), before: preview(c.expected), after: preview(c.target) }))
+  }
+}
+
+function warnIfStale(changes: readonly PendingChange[]): void {
+  const oldest = oldestSince(changes)
+  if (oldest && Date.now() - oldest.getTime() > STALE_PENDING_DAYS * 24 * 60 * 60 * 1000) {
+    console.log(`⚠ ${t('stale', { days: STALE_PENDING_DAYS })}`)
+  }
+}
+
 // ---------------------------------------------------------------- context
 
-function loadContext(values: { 'user-data'?: string; 'orca-home'?: string; profile?: string }, requireConfig = true) {
-  const state = new ToolState()
+type ContextValues = { home?: string; 'user-data'?: string; 'orca-home'?: string; profile?: string }
+
+function loadContext(values: ContextValues, requireConfig = true) {
+  const state = new ToolState(toolHome(values.home))
   const config = state.readConfig()
   if (!config && requireConfig) throw new Error(t('noConfig'))
   const paths = resolveOrcaPaths({ userData: values['user-data'], home: values['orca-home'], profileId: values.profile })
@@ -227,6 +251,7 @@ function cmdStatus(ctx: EngineContext): void {
   const plan = merge(prepare(ctx), () => 'local')
   printPlan(plan)
   const pending = summarizePending(ctx, plan.rules)
+  printWaiting(pending.waiting)
   if (pending.waiting.length > 0 || pending.plugins.install.length + pending.plugins.uninstall.length > 0) {
     console.log('')
     printApply(pending)
@@ -236,10 +261,40 @@ function cmdStatus(ctx: EngineContext): void {
 }
 
 async function cmdApply(ctx: EngineContext, flags: Flags): Promise<void> {
+  const { waiting } = summarizePending(ctx)
+  if (waiting.length === 0) {
+    console.log(t('nothingToApply'))
+    return
+  }
+  printWaiting(waiting)
+  warnIfStale(waiting)
+
+  if (flags.discard) {
+    if (!(await confirm(`\n${t('discardConfirm', { count: waiting.length })}`, flags))) {
+      console.log(t('cancelled'))
+      return
+    }
+    console.log(t('discarded', { count: discardPending(ctx) }))
+    return
+  }
+  // The background waiter passes --yes: the user agreed when running `sync --apply-on-exit`.
+  if (!(await confirm(`\n${t('applyConfirm')}`, flags))) {
+    console.log(t('cancelled'))
+    return
+  }
+
   const deadline = Date.now() + 24 * 60 * 60 * 1000
   let announced = false
   for (;;) {
-    const outcome = applyPending(ctx)
+    let outcome: ApplyOutcome
+    try {
+      outcome = applyPending(ctx)
+    } catch (error) {
+      if (!(error instanceof ApplyVerificationError)) throw error
+      console.error(t('verifyFailed', { problems: error.problems.join('; '), backup: error.backupDir }))
+      process.exitCode = 1
+      return
+    }
     if (outcome.status === 'nothing') {
       console.log(t('nothingToApply'))
       return
@@ -264,8 +319,14 @@ function startWaiter(ctx: EngineContext): void {
   mkdirSync(ctx.state.logDir, { recursive: true })
   const log = join(ctx.state.logDir, `apply-${new Date().toISOString().replace(/[:.]/g, '-')}.log`)
   const fd = openSync(log, 'a')
-  const passthrough = ['--user-data', ctx.paths.userData, '--profile', ctx.paths.profileId, '--orca-home', resolve(ctx.paths.homeOrcaDir, '..')]
-  const child = spawn(process.execPath, [...process.execArgv, process.argv[1] as string, 'apply', '--wait', ...passthrough], {
+  const passthrough = [
+    '--home', ctx.state.home,
+    '--user-data', ctx.paths.userData,
+    '--profile', ctx.paths.profileId,
+    '--orca-home', resolve(ctx.paths.homeOrcaDir, '..'),
+  ]
+  const args = [...process.execArgv, process.argv[1] as string, 'apply', '--wait', '--yes', ...passthrough]
+  const child = spawn(process.execPath, args, {
     detached: true,
     stdio: ['ignore', fd, fd],
     windowsHide: true,
@@ -342,6 +403,8 @@ async function main(): Promise<void> {
       'no-apply': { type: 'boolean', default: false },
       'apply-on-exit': { type: 'boolean', default: false },
       wait: { type: 'boolean', default: false },
+      discard: { type: 'boolean', default: false },
+      home: { type: 'string' },
       folder: { type: 'string' },
       branch: { type: 'string', default: 'main' },
       'user-data': { type: 'string' },
@@ -365,12 +428,17 @@ async function main(): Promise<void> {
     apply: !values['no-apply'],
     applyOnExit: values['apply-on-exit'],
     wait: values.wait,
+    discard: values.discard,
   }
+
+  // Always say which state folder is in use: a different --home or ORCA_SYNC_HOME is a different sync history.
+  const home = toolHome(values.home)
+  console.log(t('home', { home }))
 
   switch (command) {
     case 'init': {
       const paths = resolveOrcaPaths({ userData: values['user-data'], home: values['orca-home'], profileId: values.profile })
-      return cmdInit(new ToolState(), arg, values.folder, values.branch, paths.profileId)
+      return cmdInit(new ToolState(home), arg, values.folder, values.branch, paths.profileId)
     }
     case 'sync':
       return cmdSync(loadContext(values).ctx, flags)

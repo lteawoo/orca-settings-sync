@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { mkdirSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { writeJsonFile } from '../src/core/json.ts'
-import { applyPending, execute, merge, prepare, PushRejectedError } from '../src/engine/engine.ts'
+import { applyPending, discardPending, execute, merge, prepare, PushRejectedError } from '../src/engine/engine.ts'
+import { ToolState } from '../src/engine/state.ts'
+import { backupDatabase, restoreDatabase, verifyDocuments, writeDocuments } from '../src/orca/profile-db.ts'
 import { baseSettings, editSettings, machine, setOrcaRunning, settingsOf, syncOnce, tempDir } from './helpers.ts'
 
 test('two machines converge through a folder, keeping machine-specific values', () => {
@@ -115,4 +119,53 @@ test('git storage: publishes to a remote and detects a concurrent push', () => {
   syncOnce(a)
   assert.equal(settingsOf(a.paths).theme, 'light')
   assert.equal(settingsOf(b.paths).terminalFontSize, 20)
+})
+
+test('read-back verification catches a bad write, and a backup restores the profile', () => {
+  const root = tempDir('verify')
+  const m = machine(join(root, 'm'), baseSettings(), { type: 'folder', path: join(root, 'storage') })
+  const backup = backupDatabase(m.paths, join(root, 'backup'))
+
+  const value = { ...baseSettings(), theme: 'light' }
+  const { revision } = writeDocuments(m.paths, [{ domain: 'settings', value }])
+  assert.deepEqual(verifyDocuments(m.paths, [{ domain: 'settings', value }], revision), [])
+
+  const db = new DatabaseSync(m.paths.databaseFile)
+  db.prepare("UPDATE profile_state_documents SET content_hash = 'bad' WHERE domain = 'settings'").run()
+  db.close()
+  assert.ok(verifyDocuments(m.paths, [{ domain: 'settings', value }], revision).some((p) => p.includes('hash')))
+
+  restoreDatabase(m.paths, backup)
+  assert.equal(settingsOf(m.paths).theme, 'dark')
+})
+
+test('discarding waiting changes keeps local values and publishes them on the next sync', () => {
+  const root = tempDir('discard')
+  const storage = { type: 'folder' as const, path: join(root, 'storage') }
+  const a = machine(join(root, 'a'), baseSettings(), storage)
+  const b = machine(join(root, 'b'), baseSettings(), storage)
+  syncOnce(a)
+  syncOnce(b)
+  editSettings(a.paths, (s) => (s.theme = 'light'))
+  syncOnce(a)
+
+  setOrcaRunning(b.paths, true)
+  assert.equal(syncOnce(b).result.apply.waiting.length, 1)
+  assert.equal(discardPending(b), 1)
+  setOrcaRunning(b.paths, false)
+
+  const next = syncOnce(b)
+  assert.deepEqual(next.plan.outgoing.map((c) => c.path.join('.')), ['settings.theme'])
+  syncOnce(a)
+  assert.equal(settingsOf(a.paths).theme, 'dark')
+})
+
+test('old backups are pruned', () => {
+  const root = tempDir('prune')
+  const state = new ToolState(join(root, 'tool'))
+  for (let i = 0; i < 12; i++) mkdirSync(state.backupDir(new Date(Date.UTC(2026, 0, 1 + i))), { recursive: true })
+  const removed = state.pruneBackups(10)
+  assert.equal(removed.length, 2)
+  assert.equal(readdirSync(state.backupsRoot).length, 10)
+  assert.ok(!readdirSync(state.backupsRoot).some((name) => name.startsWith('2026-01-01') || name.startsWith('2026-01-02')))
 })

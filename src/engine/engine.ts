@@ -1,4 +1,4 @@
-import { formatPath, leafChanges, type JsonObject, type LeafChange } from '../core/json.ts'
+import { deepEqual, formatPath, leafChanges, type JsonObject, type LeafChange } from '../core/json.ts'
 import { packageVersion } from '../core/package-root.ts'
 import { merge3, type Conflict, type ConflictDecider } from '../core/merge3.ts'
 import {
@@ -26,11 +26,11 @@ import {
   type Snapshot,
   type StorageMeta,
 } from '../core/snapshot.ts'
-import { backupKeybindings, readKeybindings, writeKeybindings } from '../orca/keybindings.ts'
+import { backupKeybindings, readKeybindings, restoreKeybindings, writeKeybindings } from '../orca/keybindings.ts'
 import { installedOrcaVersion, type OrcaPaths } from '../orca/paths.ts'
 import { readPluginsState } from '../orca/plugins.ts'
 import { findRunningOrca, type OrcaHolder } from '../orca/process.ts'
-import { backupDatabase, readDocuments, writeDocuments } from '../orca/profile-db.ts'
+import { backupDatabase, readDocuments, restoreDatabase, verifyDocuments, writeDocuments } from '../orca/profile-db.ts'
 import { PushRejectedError, type PublishResult, type Storage } from '../storage/storage.ts'
 import type { ToolState } from './state.ts'
 
@@ -160,7 +160,7 @@ export function execute(ctx: EngineContext, plan: SyncPlan, options: { applyLoca
   // this machine's not-yet-applied values as local edits and push them back.
   ctx.state.writePending(ctx.paths.profileId, {
     createdAt: new Date().toISOString(),
-    changes: planPending(plan.local.actual, plan.merged),
+    changes: planPending(plan.local.actual, plan.merged, ctx.state.readPending(ctx.paths.profileId)),
   })
   ctx.state.writeBase(ctx.paths.profileId, plan.merged)
 
@@ -251,9 +251,26 @@ export function summarizePending(ctx: EngineContext, rules: Rules = currentRules
   return outcome.waiting.length === 0 ? { ...outcome, status: 'nothing' } : outcome
 }
 
+/** Waiting changes older than this are called out as stale. */
+export const STALE_PENDING_DAYS = 7
+/** Local-apply backups kept in the tool's state folder. */
+export const BACKUPS_TO_KEEP = 10
+
+export class ApplyVerificationError extends Error {
+  readonly problems: string[]
+  readonly backupDir: string
+  constructor(problems: string[], backupDir: string) {
+    super(`Orca's profile did not read back as written (${problems.join('; ')}). It was restored from ${backupDir}.`)
+    this.problems = problems
+    this.backupDir = backupDir
+  }
+}
+
 /**
- * Lands pending settings, UI and keybinding changes in Orca, if Orca is closed. Plugin changes stay
- * pending until installed through the Orca CLI (see pluginPlan); they resolve themselves once done.
+ * Lands pending settings, UI and keybinding changes in Orca, if Orca is closed. Every write is read
+ * back and checked the way Orca validates it; on any mismatch the backup is put back and
+ * ApplyVerificationError is thrown, leaving the changes pending. Plugin changes stay pending until
+ * installed through the Orca CLI (see pluginPlan); they resolve themselves once done.
  */
 export function applyPending(ctx: EngineContext, rules: Rules = currentRules(ctx)): ApplyOutcome {
   const local = readLocal(ctx, rules)
@@ -264,8 +281,9 @@ export function applyPending(ctx: EngineContext, rules: Rules = currentRules(ctx
   if (blockedBy.length > 0) return record(ctx, rules, 'blocked', { blockedBy })
 
   const backupDir = ctx.state.backupDir()
-  backupDatabase(ctx.paths, backupDir)
+  const dbBackup = backupDatabase(ctx.paths, backupDir)
   const touched = new Set(waiting.map((c) => c.path[0]))
+  const keybindingsBackup = touched.has('keybindings') ? backupKeybindings(ctx.paths.keybindingsFile, backupDir) : null
 
   const replacements = (['settings', 'ui'] as const)
     .filter((domain) => touched.has(domain))
@@ -273,13 +291,39 @@ export function applyPending(ctx: EngineContext, rules: Rules = currentRules(ctx
       domain,
       value: applyPortable(local.documents.get(domain) ?? {}, local.effective[domain], rules[domain]).document,
     }))
-  const revision = replacements.length > 0 ? writeDocuments(ctx.paths, replacements).revision : undefined
 
-  if (touched.has('keybindings')) {
-    backupKeybindings(ctx.paths.keybindingsFile, backupDir)
-    writeKeybindings(ctx.paths.keybindingsFile, local.effective.keybindings)
+  let revision: number | undefined
+  try {
+    if (replacements.length > 0) {
+      revision = writeDocuments(ctx.paths, replacements).revision
+      const problems = verifyDocuments(ctx.paths, replacements, revision)
+      if (problems.length > 0) throw new ApplyVerificationError(problems, backupDir)
+    }
+    if (touched.has('keybindings')) {
+      writeKeybindings(ctx.paths.keybindingsFile, local.effective.keybindings)
+      if (!deepEqual(readKeybindings(ctx.paths.keybindingsFile), local.effective.keybindings)) {
+        throw new ApplyVerificationError(['keybindings.json: content differs from what was written'], backupDir)
+      }
+    }
+  } catch (error) {
+    restoreDatabase(ctx.paths, dbBackup)
+    if (touched.has('keybindings')) restoreKeybindings(ctx.paths.keybindingsFile, keybindingsBackup)
+    if (error instanceof ApplyVerificationError) throw error
+    throw new ApplyVerificationError([error instanceof Error ? error.message : String(error)], backupDir)
   }
+
+  ctx.state.pruneBackups(BACKUPS_TO_KEEP)
   return record(ctx, rules, 'applied', { backupDir, ...(revision !== undefined ? { revision } : {}) })
+}
+
+/**
+ * Drops every waiting change. This machine then keeps its current values, and the next sync treats
+ * them as local edits and publishes them (the same as choosing "local" for each).
+ */
+export function discardPending(ctx: EngineContext): number {
+  const count = ctx.state.readPending(ctx.paths.profileId)?.changes.length ?? 0
+  ctx.state.writePending(ctx.paths.profileId, null)
+  return count
 }
 
 /** Rules for commands that run without a sync (e.g. `apply`): defaults plus the stored overlay. */

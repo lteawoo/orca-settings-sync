@@ -1,3 +1,4 @@
+import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { readJsonFile, removeFile, writeJsonFile } from '../core/json.ts'
@@ -15,8 +16,9 @@ import type { StorageConfig } from '../storage/storage.ts'
 
 export type ToolConfig = { storage: StorageConfig }
 
-export function toolHome(): string {
-  return process.env.ORCA_SYNC_HOME ?? join(homedir(), '.orca-settings-sync')
+/** Precedence: explicit --home, then ORCA_SYNC_HOME, then ~/.orca-settings-sync. */
+export function toolHome(explicit?: string): string {
+  return explicit ?? process.env.ORCA_SYNC_HOME ?? join(homedir(), '.orca-settings-sync')
 }
 
 export class ToolState {
@@ -31,8 +33,18 @@ export class ToolState {
   get gitDir(): string {
     return join(this.home, 'data')
   }
+  get backupsRoot(): string {
+    return join(this.home, 'backups')
+  }
   backupDir(at: Date = new Date()): string {
-    return join(this.home, 'backups', at.toISOString().replace(/[:.]/g, '-'))
+    return join(this.backupsRoot, at.toISOString().replace(/[:.]/g, '-'))
+  }
+  /** Keeps the newest `keep` backups. Folder names are ISO times, so name order is age order. */
+  pruneBackups(keep: number): string[] {
+    if (!existsSync(this.backupsRoot)) return []
+    const old = readdirSync(this.backupsRoot).sort().reverse().slice(keep)
+    for (const name of old) rmSync(join(this.backupsRoot, name), { recursive: true, force: true })
+    return old
   }
   private profileDir(profileId: string): string {
     return join(this.home, 'state', profileId)

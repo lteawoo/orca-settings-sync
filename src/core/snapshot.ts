@@ -138,15 +138,30 @@ export function treeSnapshot(tree: unknown): Snapshot {
  * plugin needs installing). `expected` is the local value when the change was planned: a pending
  * change only stays valid while the machine still has that value, so edits made in the meantime win.
  */
-export type PendingChange = { path: JsonPath; expected: unknown; target: unknown }
+export type PendingChange = {
+  path: JsonPath
+  expected: unknown
+  target: unknown
+  /** When this exact change started waiting (ISO time). Kept across syncs to tell stale changes apart. */
+  since?: string
+}
 export type Pending = { createdAt: string; changes: PendingChange[] }
 
-export function planPending(actual: Snapshot, merged: Snapshot): PendingChange[] {
-  return leafChanges(snapshotTree(actual), snapshotTree(merged)).map((c) => ({
-    path: c.path,
-    expected: c.before,
-    target: c.after,
-  }))
+/**
+ * Changes needed to take `actual` to `merged`. A change identical to one already waiting keeps its
+ * original `since`, so re-syncing does not make an old change look new.
+ */
+export function planPending(actual: Snapshot, merged: Snapshot, previous: Pending | null = null, now = new Date()): PendingChange[] {
+  return leafChanges(snapshotTree(actual), snapshotTree(merged)).map((c) => {
+    const same = previous?.changes.find((p) => deepEqual(p.path, c.path) && deepEqual(p.target, c.after))
+    return { path: c.path, expected: c.before, target: c.after, since: same?.since ?? now.toISOString() }
+  })
+}
+
+/** The oldest `since` among the changes, or null. */
+export function oldestSince(changes: readonly PendingChange[]): Date | null {
+  const times = changes.flatMap((c) => (c.since ? [Date.parse(c.since)] : [])).filter((n) => !Number.isNaN(n))
+  return times.length > 0 ? new Date(Math.min(...times)) : null
 }
 
 /**

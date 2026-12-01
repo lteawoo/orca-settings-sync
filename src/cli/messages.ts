@@ -23,11 +23,20 @@ Options
   --no-apply            sync: publish, but leave local changes pending
   --apply-on-exit       sync: if Orca is running, apply pending changes once it closes
   --wait                apply: wait until Orca closes, then apply
+  --discard             apply: drop waiting changes and keep this machine's values
+  --home <dir>          State folder of this tool (default: ORCA_SYNC_HOME or ~/.orca-settings-sync)
   --branch <name>       init: git branch (default: main)
   --user-data <dir>     Orca's data folder (default: the platform's location)
   --orca-home <dir>     Home folder holding .orca/keybindings.json (default: your home)
   --profile <id>        Orca profile (default: the active one)
 `,
+  home: 'State folder: {home}',
+  waitingHeading: 'Waiting to be applied ({count}, oldest since {since})',
+  stale: 'Some changes have waited more than {days} days. Apply them with `orca-sync apply`, or drop them with `orca-sync apply --discard`.',
+  applyConfirm: 'Apply these changes to Orca?',
+  discardConfirm: 'Drop {count} waiting change(s)? This machine keeps its current values, and the next sync publishes them.',
+  discarded: 'Dropped {count} waiting change(s).',
+  verifyFailed: '✖ Orca’s profile did not read back as written, so it was restored from the backup: {problems}\n  Backup: {backup}',
   noConfig: 'Not set up yet. Run `orca-sync init <git-url>` or `orca-sync init --folder <dir>` first.',
   initDone: 'Storage set: {storage}',
   initHasData: 'It already holds settings (last written {when}, Orca {orca}). Run `orca-sync sync` to merge them with this machine.',
@@ -110,11 +119,20 @@ const ko: Record<MessageKey, string> = {
   --no-apply            sync: 올리기만 하고 이 PC 변경은 대기로 둔다
   --apply-on-exit       sync: Orca 가 실행 중이면 종료될 때 대기 변경을 적용
   --wait                apply: Orca 가 종료될 때까지 기다렸다가 적용
+  --discard             apply: 대기 변경을 버리고 이 PC 값을 유지
+  --home <dir>          이 도구의 상태 폴더 (기본: ORCA_SYNC_HOME 또는 ~/.orca-settings-sync)
   --branch <name>       init: git 브랜치 (기본: main)
   --user-data <dir>     Orca 데이터 폴더 (기본: OS 기본 위치)
   --orca-home <dir>     .orca/keybindings.json 이 있는 홈 폴더 (기본: 사용자 홈)
   --profile <id>        Orca 프로필 (기본: 활성 프로필)
 `,
+  home: '상태 폴더: {home}',
+  waitingHeading: '적용 대기 ({count}개, 가장 오래된 것 {since}부터)',
+  stale: '{days}일 넘게 적용되지 않은 변경이 있습니다. `orca-sync apply` 로 적용하거나 `orca-sync apply --discard` 로 버리세요.',
+  applyConfirm: '이 변경을 Orca 에 적용할까요?',
+  discardConfirm: '대기 변경 {count}개를 버릴까요? 이 PC는 현재 값을 유지하고, 다음 sync 때 그 값이 저장소로 올라갑니다.',
+  discarded: '대기 변경 {count}개를 버렸습니다.',
+  verifyFailed: '✖ 적용 후 다시 읽은 내용이 달라 백업으로 되돌렸습니다: {problems}\n  백업: {backup}',
   noConfig: '아직 설정되지 않았습니다. 먼저 `orca-sync init <git-url>` 또는 `orca-sync init --folder <dir>` 을 실행하세요.',
   initDone: '저장소 설정: {storage}',
   initHasData: '이미 설정이 있습니다 (마지막 기록 {when}, Orca {orca}). `orca-sync sync` 로 이 PC와 병합하세요.',

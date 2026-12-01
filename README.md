@@ -37,6 +37,8 @@ orca-sync apply                 # land changes that waited for Orca to close
 orca-sync plugins               # install/remove plugins to match (Orca running)
 ```
 
+Each machine keeps its sync history in a state folder, `~/.orca-settings-sync` unless `--home <dir>` or `ORCA_SYNC_HOME` says otherwise; every command prints which one it uses. Use the same one for all commands on a machine.
+
 `sync` does a three-way merge per key, like VS Code: it remembers what each machine last agreed on, so a value changed on one side simply flows to the other. Only a value changed differently on both sides is a conflict; you pick a side, or pass `--prefer local|remote`. The first sync of a machine against a storage that already has data asks how to combine them.
 
 ### Orca running?
@@ -46,7 +48,7 @@ Orca owns its database while it runs, so settings, UI and keybinding changes for
 - close Orca and run `orca-sync apply`, or
 - `orca-sync sync --apply-on-exit`: a background helper applies them as soon as Orca closes.
 
-Queued changes are tracked against the value you had when they were planned, so anything you change in Orca meanwhile wins.
+Queued changes are tracked against the value you had when they were planned, so anything you change in Orca meanwhile wins. `apply` lists them (`path: now → after`) and asks before writing; changes that wait for more than 7 days are flagged, and `orca-sync apply --discard` drops them so this machine keeps its values (the next sync then publishes those).
 
 Plugins are the opposite: they install through Orca's CLI and need Orca running. Plugins that run code ask for approval on every machine; `orca-sync` shows what they request and never approves for you.
 
@@ -83,7 +85,8 @@ Please also open an issue or PR so the defaults improve for everyone.
 
 - **Orca-compatible writes.** Changes go into the profile database exactly as Orca writes them (one transaction, revision bump, SHA-256 content hash); Orca validates that hash on read. The tool refuses to write if the database layout is not the one it knows.
 - **Not while Orca holds the profile.** It checks the profile's owner records and lock files, matching process start times so stale records do not block.
-- **Backups** before each local apply: `~/.orca-settings-sync/backups/<time>/`. Orca's own hourly backups remain available via `orca profile state rollback --backup <id>`.
+- **Read-back check.** Every apply re-reads what it wrote and checks it as Orca would; on any mismatch the backup is restored automatically and the changes stay queued.
+- **Backups** before each local apply in `<state folder>/backups/<time>/`, newest 10 kept. Orca's own hourly backups remain available via `orca profile state rollback --backup <id>`.
 - **Secret scan** before publishing (GitHub/GitLab/OpenAI/Anthropic/Slack/AWS tokens, JWTs, private keys, credential-named fields).
 
 ## Set up by hand on each machine

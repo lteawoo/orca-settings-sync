@@ -24,6 +24,12 @@ export function writeKeybindings(file: string, value: JsonObject | undefined): v
   writeTextFile(file, `${JSON.stringify(value, null, 2)}\n`)
 }
 
+/** Puts the backup back, or removes the file if there was none before. */
+export function restoreKeybindings(file: string, backupFile: string | null): void {
+  if (backupFile) copyFileSync(backupFile, file)
+  else if (existsSync(file)) rmSync(file)
+}
+
 export function backupKeybindings(file: string, targetDir: string): string | null {
   if (!existsSync(file)) return null
   mkdirSync(targetDir, { recursive: true })
