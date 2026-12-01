@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
-import { mockHost, mount, type MockRequests } from 'orca/testing'
+import { mockHost, mount, type MockHost, type MockRequests } from 'orca/testing'
 import { m, SUPPORTED_LOCALES } from './messages.ts'
 import * as panel from './panel.tsx'
 import type { PluginAction, SyncStatusPayload } from './protocol.ts'
@@ -15,8 +15,7 @@ const synced: SyncStatusPayload = {
 const { storage, storageDescription, ...withoutStorage } = synced
 const unconfigured = { ...withoutStorage, configured: false }
 
-async function open(t: TestContext, state: SyncStatusPayload, requests: MockRequests = {}, locale = 'en') {
-  const host = mockHost({ requests: { 'sync.getState': state, ...requests } })
+async function mountPanel(t: TestContext, host: MockHost, locale: string) {
   const view = await mount(panel, { host, locale })
   t.after(async () => {
     await view.unmount()
@@ -26,10 +25,46 @@ async function open(t: TestContext, state: SyncStatusPayload, requests: MockRequ
   })
   return view
 }
+
+function open(t: TestContext, state: SyncStatusPayload, requests: MockRequests = {}, locale = 'en') {
+  return mountPanel(t, mockHost({ requests: { 'sync.getState': state, ...requests } }), locale)
+}
+
 const button = (text: string) => ({ type: 'Button', text })
 const iconButton = (label: string) => ({ type: 'IconButton', label })
 const radio = (label: string) => ({ type: 'RadioGroup', label })
 const input = (label: string) => ({ type: 'Input', label })
+
+for (const [language, orcaLocale, expectedLocale] of [
+  ['ko', 'en-US', 'ko'],
+  ['auto', 'ja-JP', 'ja'],
+  ['en', 'ko-KR', 'en'],
+  [undefined, 'ja-JP', 'en'],
+  ['unsupported', 'ja-JP', 'en'],
+] as const) {
+  test(`loading uses ${language ?? 'the default language'} while sync status is pending`, async t => {
+    let finish!: (state: SyncStatusPayload) => void
+    const pending = new Promise<SyncStatusPayload>(resolve => { finish = resolve })
+    const host = mockHost({
+      settings: language === undefined ? undefined : { language },
+      requests: { 'sync.getState': () => pending },
+    })
+    // Orca's test harness normally waits for every host request before returning the view.
+    const idle = t.mock.method(host as MockHost & { idle(): Promise<void> }, 'idle', async () => {})
+    t.after(() => finish(synced))
+    const view = await mountPanel(t, host, orcaLocale)
+    const label = m('loading', {}, expectedLocale)
+    assert.ok(view.find({ type: 'Spinner', label }))
+    assert.ok(view.find({ type: 'Badge', text: label }))
+    assert.deepEqual(view.refusals, [])
+
+    finish({ ...synced, locale: 'de' })
+    idle.mock.restore()
+    await view.settled()
+    assert.equal(view.find({ type: 'Spinner' }), null)
+    assert.ok(view.find(button(m('reviewChanges', {}, 'de'))))
+  })
+}
 
 test('setup validates storage fields, switches storage type, and connects the chosen folder', async t => {
   const submitted: unknown[] = []

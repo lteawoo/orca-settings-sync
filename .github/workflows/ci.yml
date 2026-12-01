@@ -20,5 +20,6 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm install --no-audit --no-fund
       - run: npm run typecheck
-      - run: npm test
+      - name: Run core and plugin message tests
+        run: npm test
       - run: npm run build

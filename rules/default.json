@@ -184,6 +184,7 @@
       "orchestrationWorkerAutoReleaseEnabled",
       "orchestrationCoordinatorApprovalsEnabled",
       "antigravityServerAutoUpdateEnabled",
+      "antigravityManagedAgyEnabled",
       "botsEnabled",
       "mobileEmulatorEnabled",
       "pluginSystemEnabled",

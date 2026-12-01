@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { merge3 } from '../src/core/merge3.ts'
-import { applyOverlay, applyPortable, extractPortable, unclassifiedKeys, type Rules } from '../src/core/rules.ts'
+import { applyOverlay, applyPortable, extractPortable, loadDefaultRules, unclassifiedKeys, type Rules } from '../src/core/rules.ts'
 import { scanForSecrets } from '../src/core/secrets.ts'
 import { oldestSince, planPending, withPending, type Snapshot } from '../src/core/snapshot.ts'
+import { orcaAppLaunch } from '../src/orca/paths.ts'
 import { parseElapsed } from '../src/orca/process.ts'
 
 const local = () => 'local' as const
@@ -62,6 +63,13 @@ test('rules: overlay adds and removes synced keys; unclassified ignores known an
   assert.deepEqual(unclassifiedKeys({ theme: 1, workspaceDir: 1, fooMigrated: 1, brandNew: 1 }, rules.settings), ['brandNew'])
 })
 
+test('rules: the default settings rules sync the managed Antigravity toggle', () => {
+  const settings = loadDefaultRules().settings
+  const document = { antigravityManagedAgyEnabled: false }
+  assert.deepEqual(unclassifiedKeys(document, settings), [])
+  assert.deepEqual(extractPortable(document, settings), document)
+})
+
 test('secrets: catches token names and values, lets boolean flags through', () => {
   assert.deepEqual(scanForSecrets({ claudeOAuthUsageEnabled: true, apiKeyConfigured: false, opencodeSessionCookie: '' }), [])
   assert.equal(scanForSecrets({ env: { GITHUB_TOKEN: 'abc' } }).length, 1)
@@ -90,6 +98,39 @@ test('process: parses ps etime formats', () => {
   assert.equal(parseElapsed('01:00:00'), 3_600_000)
   assert.equal(parseElapsed('2-00:00:01'), 172_801_000)
   assert.equal(parseElapsed('bogus'), null)
+})
+
+test('orcaAppLaunch: Linux finds the desktop executable in either bundle location', () => {
+  const linux = { platform: 'linux', env: {}, electron: false } as const
+  const locations = ['/opt/Orca/orca', '/usr/lib/orca/orca']
+  for (const command of locations) {
+    assert.deepEqual(orcaAppLaunch({ ...linux, isExecutable: path => path === command }), { command, args: [] })
+  }
+  assert.deepEqual(orcaAppLaunch({ ...linux, isExecutable: path => locations.includes(path) }), { command: '/opt/Orca/orca', args: [] })
+  assert.equal(orcaAppLaunch({ ...linux, isExecutable: path => path === '/opt/Orca/resources/bin/orca' }), null)
+})
+
+test('orcaAppLaunch: ORCA_APP takes precedence, then the running Orca Electron executable', () => {
+  assert.deepEqual(orcaAppLaunch({
+    platform: 'linux', env: { ORCA_APP: '/custom/orca' }, electron: true, execPath: '/opt/Orca/orca',
+  }), { command: '/custom/orca', args: [] })
+  for (const [platform, command] of [
+    ['linux', '/opt/Orca/orca'], ['linux', '/usr/lib/orca/orca'],
+    ['darwin', '/Applications/Orca.app/Contents/MacOS/Orca'], ['win32', 'C:\\Orca\\Orca.exe'],
+  ] as const) {
+    assert.deepEqual(orcaAppLaunch({ platform, env: {}, electron: true, execPath: command }), { command, args: [] })
+  }
+  assert.equal(orcaAppLaunch({
+    platform: 'linux', env: {}, electron: true, execPath: '/opt/Other/electron', isExecutable: () => false,
+  }), null)
+})
+
+test('orcaAppLaunch: macOS uses open and Windows looks in Local AppData', () => {
+  assert.deepEqual(orcaAppLaunch({ platform: 'darwin', env: {}, electron: false }), { command: 'open', args: ['-a', 'Orca'] })
+  const env = { LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local' }
+  const command = env.LOCALAPPDATA + '\\Programs\\orca\\Orca.exe'
+  assert.deepEqual(orcaAppLaunch({ platform: 'win32', env, electron: false, exists: path => path === command }), { command, args: [] })
+  assert.equal(orcaAppLaunch({ platform: 'win32', env, electron: false, exists: () => false }), null)
 })
 
 test('pending: re-planning keeps the original start time of an unchanged change', () => {
