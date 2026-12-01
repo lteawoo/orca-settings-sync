@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process'
-import { mkdirSync, openSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { parseArgs } from 'node:util'
@@ -24,7 +22,9 @@ import {
   type EngineContext,
   type SyncPlan,
 } from '../engine/engine.ts'
+import { acquireLock, withLock } from '../engine/lock.ts'
 import { toolHome, ToolState, type ToolConfig } from '../engine/state.ts'
+import { clearWaiter, relaunchOrca, startApplyWaiter } from '../engine/waiter.ts'
 import { resolveOrcaPaths } from '../orca/paths.ts'
 import {
   cliError,
@@ -44,6 +44,7 @@ type Flags = {
   applyOnExit: boolean
   wait: boolean
   discard: boolean
+  relaunch: boolean
 }
 
 // ---------------------------------------------------------------- prompts
@@ -204,48 +205,64 @@ async function cmdSync(ctx: EngineContext, flags: Flags): Promise<void> {
   console.log(t('storage', { storage: ctx.storage.describe() }))
   console.log(t('profile', { profile: ctx.paths.profileId }))
   for (let attempt = 1; attempt <= MAX_PUBLISH_ATTEMPTS; attempt++) {
-    const inputs = prepare(ctx)
-    const draft = merge(inputs, () => 'local')
-    const decide = await resolveConflicts(draft, flags)
-    if (!decide) {
-      console.log(t('cancelled'))
-      return
-    }
-    const plan = merge(inputs, decide)
-    printPlan(plan)
-    if (flags.dryRun) {
-      console.log(`\n${t('dryRun')}`)
-      return
-    }
-    const changes = plan.incoming.length + plan.outgoing.length
-    if (changes > 0 && !(await confirm(`\n${t('confirmSync')}`, flags))) {
-      console.log(t('cancelled'))
-      return
-    }
+    const release = acquireLock(ctx.state.lockFile)
     try {
-      const result = execute(ctx, plan, { applyLocal: flags.apply })
-      if (result.published) console.log(t('published', { result: result.published }))
-      printApply(result.apply)
-      if (flags.applyOnExit && result.apply.status === 'blocked') startWaiter(ctx)
-      return
-    } catch (error) {
-      if (error instanceof PushRejectedError && attempt < MAX_PUBLISH_ATTEMPTS) {
-        console.log(t('retrying'))
-        continue
-      }
-      if (error instanceof SecretsFoundError) {
-        console.error(t('secrets'))
-        for (const f of error.findings) console.error(t('secretLine', f))
-        console.error(t('secretsHint'))
-        process.exitCode = 1
-        return
-      }
-      throw error
+      if (await syncAttempt(ctx, flags, attempt)) return
+    } finally {
+      release()
     }
   }
 }
 
-function cmdStatus(ctx: EngineContext): void {
+/** One merge-and-publish round. Returns false when the remote moved and the caller should retry. */
+async function syncAttempt(ctx: EngineContext, flags: Flags, attempt: number): Promise<boolean> {
+  const inputs = prepare(ctx)
+  const draft = merge(inputs, () => 'local')
+  const decide = await resolveConflicts(draft, flags)
+  if (!decide) {
+    console.log(t('cancelled'))
+    return true
+  }
+  const plan = merge(inputs, decide)
+  printPlan(plan)
+  if (flags.dryRun) {
+    console.log(`\n${t('dryRun')}`)
+    return true
+  }
+  const changes = plan.incoming.length + plan.outgoing.length
+  if (changes > 0 && !(await confirm(`\n${t('confirmSync')}`, flags))) {
+    console.log(t('cancelled'))
+    return true
+  }
+  try {
+    const result = execute(ctx, plan, { applyLocal: flags.apply })
+    if (result.published) console.log(t('published', { result: result.published }))
+    printApply(result.apply)
+    if (flags.applyOnExit && result.apply.status === 'blocked') {
+      console.log(t('waiterStarted', { log: startApplyWaiter(ctx, { relaunch: false }).log }))
+    }
+    return true
+  } catch (error) {
+    if (error instanceof PushRejectedError && attempt < MAX_PUBLISH_ATTEMPTS) {
+      console.log(t('retrying'))
+      return false
+    }
+    if (error instanceof SecretsFoundError) {
+      console.error(t('secrets'))
+      for (const f of error.findings) console.error(t('secretLine', f))
+      console.error(t('secretsHint'))
+      process.exitCode = 1
+      return true
+    }
+    throw error
+  }
+}
+
+function cmdStatus(ctx: EngineContext): Promise<void> {
+  return withLock(ctx.state.lockFile, () => statusUnlocked(ctx))
+}
+
+function statusUnlocked(ctx: EngineContext): void {
   console.log(t('storage', { storage: ctx.storage.describe() }))
   console.log(t('profile', { profile: ctx.paths.profileId }))
   const plan = merge(prepare(ctx), () => 'local')
@@ -288,7 +305,7 @@ async function cmdApply(ctx: EngineContext, flags: Flags): Promise<void> {
   for (;;) {
     let outcome: ApplyOutcome
     try {
-      outcome = applyPending(ctx)
+      outcome = await withLock(ctx.state.lockFile, () => applyPending(ctx))
     } catch (error) {
       if (!(error instanceof ApplyVerificationError)) throw error
       console.error(t('verifyFailed', { problems: error.problems.join('; '), backup: error.backupDir }))
@@ -301,6 +318,7 @@ async function cmdApply(ctx: EngineContext, flags: Flags): Promise<void> {
     }
     if (outcome.status !== 'blocked' || !flags.wait) {
       printApply(outcome)
+      if (outcome.status === 'applied' && flags.relaunch) console.log(relaunchOrca() ? t('relaunched') : t('relaunchFailed'))
       return
     }
     if (Date.now() > deadline) {
@@ -314,29 +332,8 @@ async function cmdApply(ctx: EngineContext, flags: Flags): Promise<void> {
   }
 }
 
-/** Detached `apply --wait`: the same mechanism an Orca plugin will use. */
-function startWaiter(ctx: EngineContext): void {
-  mkdirSync(ctx.state.logDir, { recursive: true })
-  const log = join(ctx.state.logDir, `apply-${new Date().toISOString().replace(/[:.]/g, '-')}.log`)
-  const fd = openSync(log, 'a')
-  const passthrough = [
-    '--home', ctx.state.home,
-    '--user-data', ctx.paths.userData,
-    '--profile', ctx.paths.profileId,
-    '--orca-home', resolve(ctx.paths.homeOrcaDir, '..'),
-  ]
-  const args = [...process.execArgv, process.argv[1] as string, 'apply', '--wait', '--yes', ...passthrough]
-  const child = spawn(process.execPath, args, {
-    detached: true,
-    stdio: ['ignore', fd, fd],
-    windowsHide: true,
-  })
-  child.unref()
-  console.log(t('waiterStarted', { log }))
-}
-
 async function cmdPlugins(ctx: EngineContext, flags: Flags): Promise<void> {
-  const { plugins } = summarizePending(ctx)
+  const { plugins } = await withLock(ctx.state.lockFile, () => summarizePending(ctx))
   const total = plugins.addCatalogs.length + plugins.install.length + plugins.uninstall.length + plugins.manual.length
   if (total === 0) {
     console.log(t('pluginsNone'))
@@ -362,7 +359,7 @@ async function cmdPlugins(ctx: EngineContext, flags: Flags): Promise<void> {
     console.log(res.ok ? t('done') : t('failed', { error: cliError(res) }))
   }
   for (const key of plugins.manual) console.log(`\n${t('pluginsManual', { key })}`)
-  summarizePending(ctx) // drop pending entries the installs satisfied
+  await withLock(ctx.state.lockFile, () => summarizePending(ctx)) // drop pending entries the installs satisfied
 }
 
 /** Orca asks for approval of code-running plugins; the user answers every time, even with --yes. */
@@ -403,6 +400,7 @@ async function main(): Promise<void> {
       'no-apply': { type: 'boolean', default: false },
       'apply-on-exit': { type: 'boolean', default: false },
       wait: { type: 'boolean', default: false },
+      relaunch: { type: 'boolean', default: false },
       discard: { type: 'boolean', default: false },
       home: { type: 'string' },
       folder: { type: 'string' },
@@ -429,6 +427,7 @@ async function main(): Promise<void> {
     applyOnExit: values['apply-on-exit'],
     wait: values.wait,
     discard: values.discard,
+    relaunch: values.relaunch,
   }
 
   // Always say which state folder is in use: a different --home or ORCA_SYNC_HOME is a different sync history.
@@ -444,8 +443,14 @@ async function main(): Promise<void> {
       return cmdSync(loadContext(values).ctx, flags)
     case 'status':
       return cmdStatus(loadContext(values).ctx)
-    case 'apply':
-      return cmdApply(loadContext(values, false).ctx, flags)
+    case 'apply': {
+      const { ctx } = loadContext(values, false)
+      try {
+        return await cmdApply(ctx, flags)
+      } finally {
+        if (flags.wait) clearWaiter(ctx) // this process was the background waiter
+      }
+    }
     case 'plugins':
       return cmdPlugins(loadContext(values, false).ctx, flags)
     default:

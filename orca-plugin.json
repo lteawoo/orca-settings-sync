@@ -1,0 +1,56 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "settings-sync",
+  "name": "Settings Sync",
+  "version": "0.1.0",
+  "description": "Sync Orca settings, keybindings and plugins across machines through a git repo or folder you own. Unofficial. Reads and writes Orca's local profile database and runs git on this machine.",
+  "author": { "name": "taeu" },
+  "repository": "https://github.com/lteawoo/orca-settings-sync",
+  "license": "MIT",
+  "engines": { "orca": ">=1.4.259" },
+  "main": "plugin/worker.ts",
+  "capabilities": [{ "kind": "settings:own" }, { "kind": "notifications:show" }],
+  "contributes": {
+    "commands": [
+      { "id": "sync.now", "title": "Settings Sync: Sync Now" },
+      { "id": "sync.status", "title": "Settings Sync: Show Status" },
+      { "id": "sync.restartToApply", "title": "Settings Sync: Apply When Orca Closes, Then Restart" }
+    ],
+    "statusBarItems": [
+      { "id": "sync", "text": "Sync", "icon": "refresh", "tooltip": "Settings Sync", "command": "sync.status" }
+    ],
+    "settings": [
+      {
+        "key": "autoSync",
+        "title": "Sync automatically",
+        "description": "Publish this machine's changes and fetch other machines' changes on an interval. Conflicts are never resolved automatically.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "intervalMinutes",
+        "title": "Sync interval (minutes)",
+        "type": "integer",
+        "default": 15,
+        "minimum": 5,
+        "maximum": 1440
+      },
+      {
+        "key": "applyOnExit",
+        "title": "Apply incoming changes when Orca closes",
+        "description": "When other machines' changes are waiting, apply them automatically the next time you quit Orca.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "stateFolder",
+        "title": "State folder",
+        "description": "Where this machine's sync history lives. Leave empty for ~/.orca-settings-sync (the CLI's default).",
+        "type": "string",
+        "default": "",
+        "placeholder": "~/.orca-settings-sync"
+      }
+    ]
+  }
+}

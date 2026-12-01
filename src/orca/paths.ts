@@ -25,6 +25,8 @@ export type PathOverrides = { userData?: string; home?: string; profileId?: stri
 
 export function defaultUserData(): string {
   if (process.env.ORCA_USER_DATA) return process.env.ORCA_USER_DATA
+  // Set by Orca for plugin workers: the exact userData of the running Orca (dev builds included).
+  if (process.env.ORCA_USER_DATA_PATH) return process.env.ORCA_USER_DATA_PATH
   switch (process.platform) {
     case 'win32':
       return join(process.env.APPDATA ?? join(homedir(), 'AppData', 'Roaming'), 'orca')
@@ -60,6 +62,21 @@ export function resolveOrcaPaths(overrides: PathOverrides = {}): OrcaPaths {
     homeOrcaDir,
     keybindingsFile: join(homeOrcaDir, 'keybindings.json'),
   }
+}
+
+/**
+ * How to start the Orca desktop app again after applying. ORCA_APP overrides; inside a plugin worker
+ * (Electron running as Node) the current executable is Orca itself.
+ */
+export function orcaAppLaunch(): { command: string; args: string[] } | null {
+  if (process.env.ORCA_APP) return { command: process.env.ORCA_APP, args: [] }
+  if (process.versions.electron && /orca(\.exe)?$/i.test(process.execPath)) return { command: process.execPath, args: [] }
+  if (process.platform === 'win32') {
+    const exe = join(process.env.LOCALAPPDATA ?? '', 'Programs', 'orca', 'Orca.exe')
+    return existsSync(exe) ? { command: exe, args: [] } : null
+  }
+  if (process.platform === 'darwin') return { command: 'open', args: ['-a', 'Orca'] }
+  return null
 }
 
 /** The installed Orca version, read from its bundle; null when Orca is not found. */

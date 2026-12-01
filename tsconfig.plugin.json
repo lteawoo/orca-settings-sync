@@ -1,0 +1,10 @@
+{
+  // Type-checks the Orca plugin worker. Needs Orca's typings: run `orca plugin types .` first
+  // (they land in .orca/, which ignores itself in git).
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "typeRoots": ["./.orca/types", "./node_modules/@types"],
+    "types": ["node", "orca", "orca-host", "orca-services", "orca-worker"]
+  },
+  "include": ["src", "plugin"]
+}

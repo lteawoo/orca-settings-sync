@@ -23,6 +23,7 @@ Options
   --no-apply            sync: publish, but leave local changes pending
   --apply-on-exit       sync: if Orca is running, apply pending changes once it closes
   --wait                apply: wait until Orca closes, then apply
+  --relaunch            apply: start Orca again after applying
   --discard             apply: drop waiting changes and keep this machine's values
   --home <dir>          State folder of this tool (default: ORCA_SYNC_HOME or ~/.orca-settings-sync)
   --branch <name>       init: git branch (default: main)
@@ -37,6 +38,8 @@ Options
   discardConfirm: 'Drop {count} waiting change(s)? This machine keeps its current values, and the next sync publishes them.',
   discarded: 'Dropped {count} waiting change(s).',
   verifyFailed: '✖ Orca’s profile did not read back as written, so it was restored from the backup: {problems}\n  Backup: {backup}',
+  relaunched: 'Started Orca again.',
+  relaunchFailed: 'Could not find Orca to start it again; start it yourself.',
   noConfig: 'Not set up yet. Run `orca-sync init <git-url>` or `orca-sync init --folder <dir>` first.',
   initDone: 'Storage set: {storage}',
   initHasData: 'It already holds settings (last written {when}, Orca {orca}). Run `orca-sync sync` to merge them with this machine.',
@@ -48,8 +51,8 @@ Options
   remoteEmpty: 'Storage is empty.',
   conflictsHeading: 'Conflicts ({count}): changed here and in the storage',
   conflictLine: '  ! {path}\n      local:  {local}\n      remote: {remote}',
-  incomingHeading: 'To this machine ({count})',
-  outgoingHeading: 'To the storage ({count})',
+  incomingHeading: 'To apply here ({count})',
+  outgoingHeading: 'To publish ({count})',
   changeLine: '  ~ {path}: {before} → {after}',
   upToDate: 'Everything is in sync.',
   unclassified: 'Not synced yet, unclassified {domain} keys ({count}): {keys}\n  Add them to "sync" or "unsync" in the storage’s allowlist.json, or report them upstream.',
@@ -68,9 +71,9 @@ Options
   secretsHint: '  Add them to "unsync" or "excludePaths" in the storage’s allowlist.json.',
   applied: 'Applied to Orca (profile revision {revision}). Backup: {backup}',
   appliedNoRevision: 'Applied to Orca. Backup: {backup}',
-  blocked: '{count} change(s) wait for Orca to close (running: {holders}).',
+  blocked: '{count} setting update(s) waiting: they can be applied once Orca closes (running: {holders}).',
   blockedHint: '  Close Orca and run `orca-sync apply`, or use `orca-sync sync --apply-on-exit` next time.',
-  deferred: '{count} change(s) wait to be applied. Run `orca-sync apply` with Orca closed.',
+  deferred: '{count} setting update(s) waiting. Run `orca-sync apply` with Orca closed.',
   waiterStarted: 'Will apply when Orca closes (log: {log}).',
   waiting: 'Waiting for Orca to close…',
   waitTimeout: 'Gave up waiting for Orca to close.',
@@ -80,7 +83,7 @@ Options
   pluginsNone: 'Plugins match the storage.',
   pluginsCatalog: 'Add catalog {url} ({ref})',
   pluginsInstall: 'Install {key}',
-  pluginsUninstall: 'Remove {key} (removed on another machine)',
+  pluginsUninstall: 'Remove {key} (not in the storage’s list)',
   pluginsManual: 'Install by hand (it came from a local folder): {key}',
   pluginsConfirmUninstall: 'Remove {key}?',
   pluginApproval: '  {name} needs your approval:',
@@ -119,6 +122,7 @@ const ko: Record<MessageKey, string> = {
   --no-apply            sync: 올리기만 하고 이 PC 변경은 대기로 둔다
   --apply-on-exit       sync: Orca 가 실행 중이면 종료될 때 대기 변경을 적용
   --wait                apply: Orca 가 종료될 때까지 기다렸다가 적용
+  --relaunch            apply: 적용 후 Orca 를 다시 실행
   --discard             apply: 대기 변경을 버리고 이 PC 값을 유지
   --home <dir>          이 도구의 상태 폴더 (기본: ORCA_SYNC_HOME 또는 ~/.orca-settings-sync)
   --branch <name>       init: git 브랜치 (기본: main)
@@ -133,6 +137,8 @@ const ko: Record<MessageKey, string> = {
   discardConfirm: '대기 변경 {count}개를 버릴까요? 이 PC는 현재 값을 유지하고, 다음 sync 때 그 값이 저장소로 올라갑니다.',
   discarded: '대기 변경 {count}개를 버렸습니다.',
   verifyFailed: '✖ 적용 후 다시 읽은 내용이 달라 백업으로 되돌렸습니다: {problems}\n  백업: {backup}',
+  relaunched: 'Orca 를 다시 실행했습니다.',
+  relaunchFailed: 'Orca 실행 파일을 찾지 못했습니다. 직접 실행하세요.',
   noConfig: '아직 설정되지 않았습니다. 먼저 `orca-sync init <git-url>` 또는 `orca-sync init --folder <dir>` 을 실행하세요.',
   initDone: '저장소 설정: {storage}',
   initHasData: '이미 설정이 있습니다 (마지막 기록 {when}, Orca {orca}). `orca-sync sync` 로 이 PC와 병합하세요.',
@@ -144,8 +150,8 @@ const ko: Record<MessageKey, string> = {
   remoteEmpty: '저장소가 비어 있습니다.',
   conflictsHeading: '충돌 {count}개: 이 PC와 저장소 양쪽에서 바뀜',
   conflictLine: '  ! {path}\n      로컬:  {local}\n      원격:  {remote}',
-  incomingHeading: '이 PC로 ({count})',
-  outgoingHeading: '저장소로 ({count})',
+  incomingHeading: '이 PC에 적용할 변경 ({count})',
+  outgoingHeading: '저장소에 올릴 변경 ({count})',
   changeLine: '  ~ {path}: {before} → {after}',
   upToDate: '모두 동기화되어 있습니다.',
   unclassified: '분류되지 않아 동기화되지 않는 {domain} 키 {count}개: {keys}\n  저장소의 allowlist.json 에서 "sync" 또는 "unsync" 에 넣거나, 업스트림에 알려 주세요.',
@@ -164,9 +170,9 @@ const ko: Record<MessageKey, string> = {
   secretsHint: '  저장소의 allowlist.json 에서 "unsync" 나 "excludePaths" 로 빼세요.',
   applied: 'Orca 에 적용했습니다 (프로필 revision {revision}). 백업: {backup}',
   appliedNoRevision: 'Orca 에 적용했습니다. 백업: {backup}',
-  blocked: '변경 {count}개가 Orca 종료를 기다립니다 (실행 중: {holders}).',
+  blocked: '적용 대기 중인 설정 {count}개: Orca 를 종료하면 적용할 수 있습니다 (실행 중: {holders}).',
   blockedHint: '  Orca 를 종료하고 `orca-sync apply` 를 실행하거나, 다음에는 `orca-sync sync --apply-on-exit` 를 쓰세요.',
-  deferred: '변경 {count}개가 적용을 기다립니다. Orca 를 종료한 상태에서 `orca-sync apply` 를 실행하세요.',
+  deferred: '적용 대기 중인 설정 {count}개가 있습니다. Orca 를 종료한 상태에서 `orca-sync apply` 를 실행하세요.',
   waiterStarted: 'Orca 가 종료되면 적용합니다 (로그: {log}).',
   waiting: 'Orca 종료를 기다리는 중…',
   waitTimeout: 'Orca 종료를 기다리다 중단했습니다.',
@@ -176,7 +182,7 @@ const ko: Record<MessageKey, string> = {
   pluginsNone: '플러그인이 저장소와 같습니다.',
   pluginsCatalog: '카탈로그 추가 {url} ({ref})',
   pluginsInstall: '설치 {key}',
-  pluginsUninstall: '제거 {key} (다른 PC에서 제거됨)',
+  pluginsUninstall: '제거 {key} (저장소 목록에 없음)',
   pluginsManual: '직접 설치 필요 (로컬 폴더에서 설치된 플러그인): {key}',
   pluginsConfirmUninstall: '{key} 를 제거할까요?',
   pluginApproval: '  {name} 은(는) 승인이 필요합니다:',

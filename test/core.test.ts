@@ -101,3 +101,20 @@ test('pending: re-planning keeps the original start time of an unchanged change'
   assert.equal(since['settings.fontSize'], '2026-02-01T00:00:00.000Z', 'new change starts now')
   assert.equal(oldestSince(again)?.toISOString(), '2026-01-01T00:00:00.000Z')
 })
+
+test('lock: a second holder is refused while the first is alive; a dead owner is taken over', async () => {
+  const { acquireLock, SyncLockedError } = await import('../src/engine/lock.ts')
+  const { mkdtempSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const file = join(mkdtempSync(join(tmpdir(), 'orca-sync-lock-')), 'sync.lock')
+
+  // A live foreign owner (the parent process) blocks.
+  writeFileSync(file, JSON.stringify({ pid: process.ppid, at: Date.now() }))
+  assert.throws(() => acquireLock(file), SyncLockedError)
+
+  // A dead owner does not.
+  writeFileSync(file, JSON.stringify({ pid: 2 ** 22 + 12345, at: Date.now() }))
+  const release = acquireLock(file)
+  release()
+})

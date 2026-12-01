@@ -74,6 +74,10 @@ export class ToolState {
     return join(this.home, 'logs')
   }
 
+  get lockFile(): string {
+    return join(this.home, 'sync.lock')
+  }
+
   readPending(profileId: string): Pending | null {
     return readJsonFile<Pending>(join(this.profileDir(profileId), 'pending.json'))
   }
