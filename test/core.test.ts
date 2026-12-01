@@ -100,14 +100,18 @@ test('process: parses ps etime formats', () => {
   assert.equal(parseElapsed('bogus'), null)
 })
 
-test('orcaAppLaunch: Linux finds the desktop executable in either bundle location', () => {
+test('orcaAppLaunch: Linux finds current package and legacy desktop executables', () => {
   const linux = { platform: 'linux', env: {}, electron: false } as const
-  const locations = ['/opt/Orca/orca', '/usr/lib/orca/orca']
+  const locations = [
+    '/opt/Orca/orca-ide', '/opt/orca-ide/orca-ide', '/opt/orca/orca-ide',
+    '/opt/Orca/orca', '/usr/lib/orca/orca',
+  ]
   for (const command of locations) {
     assert.deepEqual(orcaAppLaunch({ ...linux, isExecutable: path => path === command }), { command, args: [] })
   }
-  assert.deepEqual(orcaAppLaunch({ ...linux, isExecutable: path => locations.includes(path) }), { command: '/opt/Orca/orca', args: [] })
-  assert.equal(orcaAppLaunch({ ...linux, isExecutable: path => path === '/opt/Orca/resources/bin/orca' }), null)
+  assert.deepEqual(orcaAppLaunch({ ...linux, isExecutable: path => locations.includes(path) }), { command: '/opt/Orca/orca-ide', args: [] })
+  const cliLocations = ['/opt/Orca/resources/bin/orca', '/opt/Orca/resources/bin/orca-ide', '/usr/bin/orca-ide']
+  assert.equal(orcaAppLaunch({ ...linux, isExecutable: path => cliLocations.includes(path) }), null)
 })
 
 test('orcaAppLaunch: ORCA_APP takes precedence, then the running Orca Electron executable', () => {
@@ -115,7 +119,7 @@ test('orcaAppLaunch: ORCA_APP takes precedence, then the running Orca Electron e
     platform: 'linux', env: { ORCA_APP: '/custom/orca' }, electron: true, execPath: '/opt/Orca/orca',
   }), { command: '/custom/orca', args: [] })
   for (const [platform, command] of [
-    ['linux', '/opt/Orca/orca'], ['linux', '/usr/lib/orca/orca'],
+    ['linux', '/opt/Orca/orca-ide'], ['linux', '/opt/Orca/orca'], ['linux', '/usr/lib/orca/orca'],
     ['darwin', '/Applications/Orca.app/Contents/MacOS/Orca'], ['win32', 'C:\\Orca\\Orca.exe'],
   ] as const) {
     assert.deepEqual(orcaAppLaunch({ platform, env: {}, electron: true, execPath: command }), { command, args: [] })

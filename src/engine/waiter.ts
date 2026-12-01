@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { readJsonFile, removeFile, writeJsonFile } from '../core/json.ts'
+import { linuxDisplayEnv } from '../orca/linux-display.ts'
 import { orcaAppLaunch } from '../orca/paths.ts'
 import { matchesProcessStart } from '../orca/process.ts'
 import type { EngineContext } from './engine.ts'
@@ -93,6 +94,7 @@ export function startApplyWaiter(ctx: EngineContext, options: { relaunch: boolea
   const app = orcaAppLaunch()
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    ...(options.relaunch ? linuxDisplayEnv() : {}),
     // Electron must run as Node for the waiter; the relaunched app must not (see cmdApply).
     ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
     ...(app && !app.args.length && options.relaunch ? { ORCA_APP: app.command } : {}),

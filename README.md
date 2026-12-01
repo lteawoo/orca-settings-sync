@@ -104,7 +104,7 @@ Stored with OS encryption (DPAPI / Keychain), so they cannot move: Jira/Linear s
 
 ## Compatibility
 
-Verified with Orca 1.4.280 on macOS and Orca 1.4.282 on Windows. Linux still needs confirmation. If Orca’s profile format changes, `orca-sync` stops before writing.
+Verified with Orca 1.4.280 on macOS and Orca 1.4.282 on Windows. On Ubuntu 24.04 ARM64 with X11 and the Orca 1.4.285 Debian package, verified that a pending setting applies after Orca quits and that Orca restarts automatically. If Orca’s profile format changes, `orca-sync` stops before writing.
 
 ## Roadmap
 

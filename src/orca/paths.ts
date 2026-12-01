@@ -1,10 +1,9 @@
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve, win32 } from 'node:path'
+import { basename, join, resolve, win32 } from 'node:path'
 
 /**
- * Orca profile locations verified on macOS 1.4.280 and Windows 1.4.282.
- * The Linux location follows Electron's userData convention and still needs confirmation.
+ * Orca profile locations verified on macOS 1.4.280, Windows 1.4.282, and Ubuntu ARM64 1.4.285.
  */
 export type OrcaPaths = {
   userData: string
@@ -64,7 +63,8 @@ export function resolveOrcaPaths(overrides: PathOverrides = {}): OrcaPaths {
   }
 }
 
-const linuxInstallDirs = ['/opt/Orca', '/usr/lib/orca']
+const linuxInstallDirs = ['/opt/Orca', '/opt/orca-ide', '/opt/orca', '/usr/lib/orca']
+const linuxAppNames = ['orca-ide', 'orca', 'Orca']
 
 type AppLaunchOptions = {
   platform?: NodeJS.Platform
@@ -98,7 +98,10 @@ export function orcaAppLaunch({
   isExecutable = isExecutableFile,
 }: AppLaunchOptions = {}): { command: string; args: string[] } | null {
   if (env.ORCA_APP) return { command: env.ORCA_APP, args: [] }
-  if (electron && /orca(\.exe)?$/i.test(execPath)) return { command: execPath, args: [] }
+  const isOrcaExecutable = platform === 'linux'
+    ? linuxAppNames.includes(basename(execPath))
+    : /orca(\.exe)?$/i.test(execPath)
+  if (electron && isOrcaExecutable) return { command: execPath, args: [] }
   if (platform === 'win32') {
     const exe = win32.join(env.LOCALAPPDATA ?? '', 'Programs', 'orca', 'Orca.exe')
     return exists(exe) ? { command: exe, args: [] } : null
@@ -106,7 +109,7 @@ export function orcaAppLaunch({
   if (platform === 'darwin') return { command: 'open', args: ['-a', 'Orca'] }
   if (platform === 'linux') {
     // Probe desktop bundle paths only, since the CLI has the same name.
-    const exe = linuxInstallDirs.map(dir => dir + '/orca').find(isExecutable)
+    const exe = linuxInstallDirs.flatMap(dir => linuxAppNames.map(name => join(dir, name))).find(isExecutable)
     if (exe) return { command: exe, args: [] }
   }
   return null
