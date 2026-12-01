@@ -1,6 +1,7 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { isObject, readJsonFile } from '../core/json.ts'
 import type { PluginSource, PluginsState } from '../core/snapshot.ts'
 import type { OrcaPaths } from './paths.ts'
@@ -55,27 +56,68 @@ export function readPluginsState(paths: OrcaPaths): PluginsState {
 
 export function resolveOrcaCli(): string {
   if (process.env.ORCA_CLI) return process.env.ORCA_CLI
-  if (process.platform === 'win32') {
-    const installed = join(process.env.LOCALAPPDATA ?? '', 'Programs', 'orca', 'resources', 'bin', 'orca.exe')
-    if (existsSync(installed)) return installed
+  const candidates: string[] = []
+  if (process.versions.electron) {
+    const dir = dirname(process.execPath)
+    if (process.platform === 'darwin') {
+      candidates.push(
+        resolve(dir, '..', 'Resources', 'bin', 'orca'),
+        resolve(dir, '..', '..', '..', 'Resources', 'bin', 'orca'),
+        resolve(dir, '..', '..', '..', '..', 'Resources', 'bin', 'orca'),
+      )
+    } else {
+      candidates.push(resolve(dir, 'resources', 'bin', process.platform === 'win32' ? 'orca.exe' : 'orca'))
+    }
   }
-  return 'orca'
+  switch (process.platform) {
+    case 'win32':
+      if (process.env.LOCALAPPDATA) candidates.push(join(process.env.LOCALAPPDATA, 'Programs', 'orca', 'resources', 'bin', 'orca.exe'))
+      break
+    case 'darwin':
+      candidates.push('/Applications/Orca.app/Contents/Resources/bin/orca', join(homedir(), 'Applications', 'Orca.app', 'Contents', 'Resources', 'bin', 'orca'))
+      break
+    case 'linux':
+      candidates.push('/opt/Orca/resources/bin/orca', '/usr/lib/orca/resources/bin/orca')
+  }
+  return candidates.find(path => existsSync(path)) ?? 'orca'
 }
 
 export type CliResult = { ok: boolean; exitCode: number; json: Record<string, unknown> | null; stderr: string }
 
-export function runOrcaCli(args: string[]): CliResult {
-  const res = spawnSync(resolveOrcaCli(), [...args, '--json'], { encoding: 'utf8', windowsHide: true })
-  if (res.error) throw new Error(`Could not run the Orca CLI (${resolveOrcaCli()}): ${res.error.message}`)
+function cliResult(status: number | null, stdout: string, stderr: string): CliResult {
   let json: Record<string, unknown> | null = null
   try {
-    const parsed: unknown = JSON.parse(res.stdout)
+    const parsed: unknown = JSON.parse(stdout)
     json = isObject(parsed) ? parsed : null
   } catch {
     json = null
   }
-  const exitCode = res.status ?? 1
-  return { ok: exitCode === 0, exitCode, json, stderr: res.stderr }
+  const exitCode = status ?? 1
+  return { ok: exitCode === 0, exitCode, json, stderr }
+}
+
+export function runOrcaCli(args: string[]): CliResult {
+  const cli = resolveOrcaCli()
+  const res = spawnSync(cli, [...args, '--json'], { encoding: 'utf8', windowsHide: true })
+  if (res.error) throw new Error(`Could not run the Orca CLI (${cli}): ${res.error.message}`)
+  return cliResult(res.status, res.stdout, res.stderr)
+}
+
+export function runOrcaCliAsync(args: string[]): Promise<CliResult> {
+  return new Promise((resolveResult, reject) => {
+    // Orca routes commands to a paired host when these are inherited. The pending plan is local.
+    const env = { ...process.env }
+    delete env.ORCA_ENVIRONMENT
+    delete env.ORCA_PAIRING_CODE
+    delete env.ORCA_REMOTE_PAIRING
+    const child = spawn(resolveOrcaCli(), [...args, '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
+    child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+    child.once('error', reject)
+    child.once('close', status => resolveResult(cliResult(status, stdout, stderr)))
+  })
 }
 
 function resultArray(res: CliResult, field: string): unknown[] {
@@ -116,10 +158,12 @@ export function installArgs(key: string, source: PluginSource): string[] | null 
 }
 
 export type ApprovalRequest = {
+  name?: string
   fingerprint: string
   execution?: string
   executionDescription?: string
   capabilities: { kind: string; description: string }[]
+  catalogGrants?: string[]
   why?: string
 }
 
@@ -128,16 +172,24 @@ export function parseApproval(res: CliResult): ApprovalRequest | null {
   if (res.exitCode !== 3) return null
   const error = res.json && isObject(res.json.error) ? res.json.error : null
   const data = error && isObject(error.data) ? error.data : null
-  if (!data || typeof data.approvalFingerprint !== 'string') return null
+  if (!data) return null
+  const fingerprint = str(data.approvalFingerprint)
+  if (!fingerprint?.trim()) return null
   const grants = isObject(data.grants) ? data.grants : {}
+  const name = str(data.name)
+  const execution = str(grants.execution)
+  const executionDescription = str(grants.executionDescription)
+  const why = str(data.why)
   return {
-    fingerprint: data.approvalFingerprint,
-    execution: str(grants.execution),
-    executionDescription: str(grants.executionDescription),
+    ...(name && { name }),
+    fingerprint,
+    ...(Array.isArray(data.grants) && { catalogGrants: data.grants.filter((line): line is string => typeof line === 'string') }),
+    ...(execution && { execution }),
+    ...(executionDescription && { executionDescription }),
     capabilities: (Array.isArray(grants.capabilities) ? grants.capabilities : []).flatMap((c) =>
       isObject(c) ? [{ kind: String(c.kind), description: String(c.description ?? '') }] : [],
     ),
-    why: str(data.why),
+    ...(why && { why }),
   }
 }
 

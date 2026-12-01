@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { writeJsonFile } from '../src/core/json.ts'
 import { applyPending, discardPending, execute, merge, prepare, PushRejectedError } from '../src/engine/engine.ts'
+import { createStorage } from '../src/storage/storage.ts'
 import { ToolState } from '../src/engine/state.ts'
 import { backupDatabase, restoreDatabase, verifyDocuments, writeDocuments } from '../src/orca/profile-db.ts'
 import { baseSettings, editSettings, machine, setOrcaRunning, settingsOf, syncOnce, tempDir } from './helpers.ts'
@@ -168,4 +169,21 @@ test('old backups are pruned', () => {
   assert.equal(removed.length, 2)
   assert.equal(readdirSync(state.backupsRoot).length, 10)
   assert.ok(!readdirSync(state.backupsRoot).some((name) => name.startsWith('2026-01-01') || name.startsWith('2026-01-02')))
+})
+
+test('switching Git storage to an empty remote starts with an empty snapshot and history', () => {
+  const root = tempDir('switch-git')
+  const first = join(root, 'first.git')
+  const second = join(root, 'second.git')
+  for (const remote of [first, second]) execFileSync('git', ['init', '--quiet', '--bare', remote])
+  const local = join(root, 'machine')
+  const ctx = machine(local, baseSettings(), { type: 'git', url: first, branch: 'main' })
+  ctx.storage.refresh()
+  execFileSync('git', ['config', 'user.name', 'test'], { cwd: ctx.storage.dir })
+  execFileSync('git', ['config', 'user.email', 'test@example.invalid'], { cwd: ctx.storage.dir })
+  syncOnce(ctx)
+  const storage = createStorage({ type: 'git', url: second, branch: 'main' }, ctx.state.gitDir)
+  assert.equal(prepare({ ...ctx, storage }).remote, null)
+  assert.equal(syncOnce({ ...ctx, storage }).result.published, 'pushed')
+  assert.equal(execFileSync('git', ['rev-list', '--count', 'main'], { cwd: second, encoding: 'utf8' }).trim(), '1')
 })

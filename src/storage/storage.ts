@@ -109,8 +109,12 @@ class GitStorage implements Storage {
       this.must(['checkout', '--quiet', '-B', this.branch, `origin/${this.branch}`])
       this.must(['reset', '--quiet', '--hard', `origin/${this.branch}`])
     } else {
-      // Empty remote: start the branch locally; the first publish creates it.
-      this.must(['symbolic-ref', 'HEAD', `refs/heads/${this.branch}`])
+      // The tool may have been connected to a different repository or branch before.
+      // Start with an empty index and working tree, and no old commit as the parent.
+      const ref = `refs/heads/${this.branch}`
+      this.must(['rm', '--quiet', '-rf', '--ignore-unmatch', '--', '.'])
+      this.must(['symbolic-ref', 'HEAD', ref])
+      this.must(['update-ref', '-d', ref])
     }
   }
 

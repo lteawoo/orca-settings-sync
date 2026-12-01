@@ -123,16 +123,26 @@ function startTimes(pids: number[]): Map<number, number> | null {
   }
 }
 
+function sameStart(actual: number, expected: number): boolean {
+  // `ps etime` has one-second resolution.
+  const tolerance = process.platform === 'win32' ? START_TIME_TOLERANCE_MS : START_TIME_TOLERANCE_MS + 1000
+  return Math.abs(actual - expected) <= tolerance
+}
+
+/** A detached helper's PID may have been reused since its record was written. */
+export function matchesProcessStart(pid: number, expected: number): boolean | undefined {
+  const actual = startTimes([pid])?.get(pid)
+  return actual === undefined ? undefined : sameStart(actual, expected)
+}
+
 export function findRunningOrca(paths: OrcaPaths): OrcaHolder[] {
   const alive = collectCandidates(paths).filter((c) => isAlive(c.pid))
   const times = startTimes([...new Set(alive.map((c) => c.pid))])
-  // `ps etime` has one-second resolution, hence the tolerance.
-  const tolerance = process.platform === 'win32' ? START_TIME_TOLERANCE_MS : START_TIME_TOLERANCE_MS + 1000
   const seen = new Set<string>()
   return alive
     .filter((c) => {
       const actual = times?.get(c.pid)
-      return c.startedAtMs === null || actual === undefined || Math.abs(actual - c.startedAtMs) <= tolerance
+      return c.startedAtMs === null || actual === undefined || sameStart(actual, c.startedAtMs)
     })
     .filter((c) => {
       const key = `${c.role}:${c.pid}`

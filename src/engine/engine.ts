@@ -1,4 +1,5 @@
-import { deepEqual, formatPath, leafChanges, type JsonObject, type LeafChange } from '../core/json.ts'
+import { createHash } from 'node:crypto'
+import { stableStringify, deepEqual, formatPath, leafChanges, type JsonObject, type LeafChange } from '../core/json.ts'
 import { packageVersion } from '../core/package-root.ts'
 import { merge3, type Conflict, type ConflictDecider } from '../core/merge3.ts'
 import {
@@ -91,6 +92,11 @@ export type SyncInputs = {
 
 export function prepare(ctx: EngineContext): SyncInputs {
   ctx.storage.refresh()
+  return readInputs(ctx)
+}
+
+/** Reads an already refreshed storage and the local state under the same sync lock. */
+export function readInputs(ctx: EngineContext): SyncInputs {
   const stored = readStorageSnapshot(ctx.storage.dir)
   const rules = applyOverlay(loadDefaultRules(), readStorageOverlay(ctx.storage.dir))
   return {
@@ -119,12 +125,31 @@ export function merge(inputs: SyncInputs, decide: ConflictDecider): SyncPlan {
   const baseTree = inputs.base ? snapshotTree(inputs.base) : undefined
   // An empty storage simply takes this machine's state.
   const outcome = remoteTree === undefined ? { value: localTree, conflicts: [] } : merge3(baseTree, localTree, remoteTree, decide)
-  const merged = treeSnapshot(outcome.value)
+  return buildPlan(inputs, treeSnapshot(outcome.value), outcome.conflicts)
+}
+
+/** An explicit replacement starts from the physical device, including edits not yet synced. */
+export function overwritePlan(inputs: SyncInputs, source: 'local' | 'remote'): SyncPlan {
+  if (source === 'remote' && !inputs.remote) throw new Error('Sync storage is empty.')
+  const merged = source === 'remote' ? inputs.remote! : treeSnapshot(inputs.local.actual)
+  if (source === 'local' && inputs.remote) {
+    // An older device cannot speak for settings its profile does not support.
+    for (const domain of DOMAINS) {
+      for (const [key, value] of Object.entries(inputs.remote[domain])) {
+        if (!(key in inputs.local.actual[domain])) merged[domain][key] = value
+      }
+    }
+  }
+  return buildPlan(inputs, merged, [])
+}
+
+function buildPlan(inputs: SyncInputs, merged: Snapshot, conflicts: Conflict[]): SyncPlan {
+  const remoteTree = inputs.remote ? snapshotTree(inputs.remote) : undefined
   const mergedTree = snapshotTree(merged)
   return {
     ...inputs,
     merged,
-    conflicts: outcome.conflicts,
+    conflicts,
     incoming: leafChanges(snapshotTree(inputs.local.actual), mergedTree),
     outgoing: remoteTree === undefined ? leafChanges({}, mergedTree) : leafChanges(remoteTree, mergedTree),
     firstSync: inputs.base === null && inputs.remote !== null,
@@ -229,7 +254,7 @@ export function pluginPlan(actual: PluginsState, target: PluginsState): PluginPl
   return plan
 }
 
-function summarize(local: LocalState): Pick<ApplyOutcome, 'waiting' | 'unsupported' | 'plugins'> {
+export function pendingSummary(local: LocalState): Pick<ApplyOutcome, 'waiting' | 'unsupported' | 'plugins'> {
   const unsupported = unsupportedPaths(local, local.outstanding)
   return {
     waiting: local.outstanding.filter((c) => isFileChange(c) && !unsupported.has(formatPath(c.path.slice(0, 2)))),
@@ -242,7 +267,7 @@ function summarize(local: LocalState): Pick<ApplyOutcome, 'waiting' | 'unsupport
 function record(ctx: EngineContext, rules: Rules, status: ApplyOutcome['status'], extra: Partial<ApplyOutcome> = {}): ApplyOutcome {
   const local = readLocal(ctx, rules)
   ctx.state.writePending(ctx.paths.profileId, { createdAt: new Date().toISOString(), changes: local.outstanding })
-  return { status, blockedBy: [], ...summarize(local), ...extra }
+  return { status, blockedBy: [], ...pendingSummary(local), ...extra }
 }
 
 /** Reports pending changes without touching Orca. */
@@ -272,9 +297,13 @@ export class ApplyVerificationError extends Error {
  * ApplyVerificationError is thrown, leaving the changes pending. Plugin changes stay pending until
  * installed through the Orca CLI (see pluginPlan); they resolve themselves once done.
  */
-export function applyPending(ctx: EngineContext, rules: Rules = currentRules(ctx)): ApplyOutcome {
+export function applyPending(ctx: EngineContext, rules: Rules = currentRules(ctx), reviewed?: readonly string[]): ApplyOutcome {
   const local = readLocal(ctx, rules)
-  const { waiting } = summarize(local)
+  let { waiting } = pendingSummary(local)
+  if (reviewed) {
+    const allowed = new Set(reviewed)
+    waiting = waiting.filter(c => allowed.has(waitingId(c)))
+  }
   if (waiting.length === 0) return record(ctx, rules, 'nothing')
 
   const blockedBy = findRunningOrca(ctx.paths).filter((h) => h.blocking)
@@ -285,11 +314,14 @@ export function applyPending(ctx: EngineContext, rules: Rules = currentRules(ctx
   const touched = new Set(waiting.map((c) => c.path[0]))
   const keybindingsBackup = touched.has('keybindings') ? backupKeybindings(ctx.paths.keybindingsFile, backupDir) : null
 
+  const effective = withPending(local.actual, { createdAt: '', changes: waiting }).snapshot
   const replacements = (['settings', 'ui'] as const)
     .filter((domain) => touched.has(domain))
     .map((domain) => ({
       domain,
-      value: applyPortable(local.documents.get(domain) ?? {}, local.effective[domain], rules[domain]).document,
+      value: applyPortable(local.documents.get(domain) ?? {}, effective[domain], rules[domain],
+        waiting.filter(c => c.path[0] === domain && c.path.length === 2 && c.target === undefined)
+          .map(c => c.path[1]!)).document,
     }))
 
   let revision: number | undefined
@@ -300,8 +332,8 @@ export function applyPending(ctx: EngineContext, rules: Rules = currentRules(ctx
       if (problems.length > 0) throw new ApplyVerificationError(problems, backupDir)
     }
     if (touched.has('keybindings')) {
-      writeKeybindings(ctx.paths.keybindingsFile, local.effective.keybindings)
-      if (!deepEqual(readKeybindings(ctx.paths.keybindingsFile), local.effective.keybindings)) {
+      writeKeybindings(ctx.paths.keybindingsFile, effective.keybindings)
+      if (!deepEqual(readKeybindings(ctx.paths.keybindingsFile), effective.keybindings)) {
         throw new ApplyVerificationError(['keybindings.json: content differs from what was written'], backupDir)
       }
     }
@@ -317,13 +349,21 @@ export function applyPending(ctx: EngineContext, rules: Rules = currentRules(ctx
 }
 
 /**
- * Drops every waiting change. This machine then keeps its current values, and the next sync treats
+ * Drops only reviewed, applicable file changes. This machine then keeps its current values, and the next sync treats
  * them as local edits and publishes them (the same as choosing "local" for each).
  */
-export function discardPending(ctx: EngineContext): number {
-  const count = ctx.state.readPending(ctx.paths.profileId)?.changes.length ?? 0
-  ctx.state.writePending(ctx.paths.profileId, null)
-  return count
+export function discardPending(ctx: EngineContext, waiting = pendingSummary(readLocal(ctx, currentRules(ctx))).waiting): number {
+  const pending = ctx.state.readPending(ctx.paths.profileId)
+  if (!pending) return 0
+  const reviewed = new Set(waiting.map(waitingId))
+  const remaining = pending.changes.filter(c => !reviewed.has(waitingId(c)))
+  ctx.state.writePending(ctx.paths.profileId, { ...pending, changes: remaining })
+  return pending.changes.length - remaining.length
+}
+
+/** Includes both values so a later edit to the same path needs a fresh review. */
+export function waitingId(change: PendingChange): string {
+  return createHash('sha256').update(stableStringify([change.path, { before: change.expected, after: change.target }])).digest('hex')
 }
 
 /** Rules for commands that run without a sync (e.g. `apply`): defaults plus the stored overlay. */

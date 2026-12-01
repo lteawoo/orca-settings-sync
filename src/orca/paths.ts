@@ -3,8 +3,8 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 /**
- * Where Orca keeps things. Verified on Windows (Orca 1.4.282); the macOS and Linux locations follow
- * Electron's userData convention for an app named "orca" and still need confirming on those systems.
+ * Orca profile locations verified on macOS 1.4.280 and Windows 1.4.282.
+ * The Linux location follows Electron's userData convention and still needs confirmation.
  */
 export type OrcaPaths = {
   userData: string

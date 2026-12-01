@@ -1,19 +1,35 @@
 {
   "manifestVersion": 2,
   "execution": "trusted-worker",
+  "pluginApi": 1,
   "id": "settings-sync",
   "name": "Settings Sync",
   "version": "0.1.0",
   "description": "Sync Orca settings, keybindings and plugins across machines through a git repo or folder you own. Unofficial. Reads and writes Orca's local profile database and runs git on this machine.",
+  "publisher": "lteawoo",
   "author": { "name": "taeu" },
   "repository": "https://github.com/lteawoo/orca-settings-sync",
   "license": "MIT",
+  "cover": { "path": "images/cover.png", "alt": "Settings Sync with a preview of changes in Orca" },
+  "screenshots": [
+    { "path": "images/review.png", "alt": "Korean panel showing outgoing terminal font size and incoming theme changes", "caption": "Review outgoing and incoming changes together before syncing." },
+    { "path": "images/conflict.png", "alt": "Korean conflict panel comparing One Dark with Solarized Dark", "caption": "Choose the device or storage value for each conflict." }
+  ],
   "engines": { "orca": ">=1.4.259" },
   "main": "plugin/worker.ts",
   "capabilities": [{ "kind": "settings:own" }, { "kind": "notifications:show" }],
   "contributes": {
+    "panels": [
+      {
+        "id": "sync",
+        "title": "Settings Sync",
+        "icon": "refresh",
+        "entry": "plugin/panel.tsx",
+        "ui": "components"
+      }
+    ],
     "commands": [
-      { "id": "sync.now", "title": "Settings Sync: Sync Now" },
+      { "id": "sync.now", "title": "Settings Sync: Review Changes" },
       { "id": "sync.status", "title": "Settings Sync: Show Status" },
       { "id": "sync.restartToApply", "title": "Settings Sync: Apply When Orca Closes, Then Restart" }
     ],
@@ -21,6 +37,15 @@
       { "id": "sync", "text": "Sync", "icon": "refresh", "tooltip": "Settings Sync", "command": "sync.status" }
     ],
     "settings": [
+      {
+        "key": "language",
+        "title": "Language",
+        "description": "Choose the language for Settings Sync. Auto follows Orca’s language.",
+        "type": "string",
+        "enum": ["auto", "en", "ko", "ja", "zh-CN", "zh-TW", "es", "fr", "de", "pt-BR", "ru", "tr"],
+        "enumLabels": ["Auto (follow Orca)", "English", "한국어", "日本語", "简体中文", "繁體中文", "Español", "Français", "Deutsch", "Português (Brasil)", "Русский", "Türkçe"],
+        "default": "auto"
+      },
       {
         "key": "autoSync",
         "title": "Sync automatically",

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { formatPath, preview, type LeafChange } from '../core/json.ts'
 import { conflictKey, deciderFrom, type ConflictDecider, type Side } from '../core/merge3.ts'
@@ -9,11 +10,14 @@ import { oldestSince, readStorageSnapshot, type PendingChange } from '../core/sn
 import {
   applyPending,
   ApplyVerificationError,
+  currentRules,
   discardPending,
   STALE_PENDING_DAYS,
   execute,
   MAX_PUBLISH_ATTEMPTS,
   merge,
+  pendingSummary,
+  readLocal,
   prepare,
   PushRejectedError,
   SecretsFoundError,
@@ -22,9 +26,9 @@ import {
   type EngineContext,
   type SyncPlan,
 } from '../engine/engine.ts'
-import { acquireLock, withLock } from '../engine/lock.ts'
+import { acquireLock, SyncLockedError, withLock } from '../engine/lock.ts'
 import { toolHome, ToolState, type ToolConfig } from '../engine/state.ts'
-import { clearWaiter, relaunchOrca, startApplyWaiter } from '../engine/waiter.ts'
+import { clearWaiter, reviewedByThisWaiter, relaunchOrca, startApplyWaiter } from '../engine/waiter.ts'
 import { resolveOrcaPaths } from '../orca/paths.ts'
 import {
   cliError,
@@ -42,6 +46,7 @@ type Flags = {
   prefer?: Side
   apply: boolean
   applyOnExit: boolean
+  reviewed: boolean
   wait: boolean
   discard: boolean
   relaunch: boolean
@@ -278,7 +283,7 @@ function statusUnlocked(ctx: EngineContext): void {
 }
 
 async function cmdApply(ctx: EngineContext, flags: Flags): Promise<void> {
-  const { waiting } = summarizePending(ctx)
+  const { waiting } = pendingSummary(readLocal(ctx, currentRules(ctx)))
   if (waiting.length === 0) {
     console.log(t('nothingToApply'))
     return
@@ -291,7 +296,7 @@ async function cmdApply(ctx: EngineContext, flags: Flags): Promise<void> {
       console.log(t('cancelled'))
       return
     }
-    console.log(t('discarded', { count: discardPending(ctx) }))
+    console.log(t('discarded', { count: await withLock(ctx.state.lockFile, () => discardPending(ctx, waiting)) }))
     return
   }
   // The background waiter passes --yes: the user agreed when running `sync --apply-on-exit`.
@@ -305,8 +310,13 @@ async function cmdApply(ctx: EngineContext, flags: Flags): Promise<void> {
   for (;;) {
     let outcome: ApplyOutcome
     try {
-      outcome = await withLock(ctx.state.lockFile, () => applyPending(ctx))
+      outcome = await withLock(ctx.state.lockFile, () => applyPending(ctx, currentRules(ctx), flags.reviewed ? reviewedByThisWaiter(ctx) : undefined))
     } catch (error) {
+      // The plugin or CLI can be fetching under this lock when a detached waiter wakes up.
+      if (flags.wait && error instanceof SyncLockedError && Date.now() < deadline) {
+        await delay(3000)
+        continue
+      }
       if (!(error instanceof ApplyVerificationError)) throw error
       console.error(t('verifyFailed', { problems: error.problems.join('; '), backup: error.backupDir }))
       process.exitCode = 1
@@ -328,7 +338,7 @@ async function cmdApply(ctx: EngineContext, flags: Flags): Promise<void> {
     }
     if (!announced) console.log(`${new Date().toISOString()} ${t('waiting')}`)
     announced = true
-    await new Promise((r) => setTimeout(r, 3000))
+    await delay(3000)
   }
 }
 
@@ -399,6 +409,7 @@ async function main(): Promise<void> {
       prefer: { type: 'string' },
       'no-apply': { type: 'boolean', default: false },
       'apply-on-exit': { type: 'boolean', default: false },
+      reviewed: { type: 'boolean', default: false },
       wait: { type: 'boolean', default: false },
       relaunch: { type: 'boolean', default: false },
       discard: { type: 'boolean', default: false },
@@ -426,6 +437,7 @@ async function main(): Promise<void> {
     apply: !values['no-apply'],
     applyOnExit: values['apply-on-exit'],
     wait: values.wait,
+    reviewed: values.reviewed,
     discard: values.discard,
     relaunch: values.relaunch,
   }

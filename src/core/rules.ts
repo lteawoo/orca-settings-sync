@@ -64,7 +64,11 @@ export function extractPortable(document: JsonObject, rules: DomainRules): JsonO
   for (const key of rules.sync) {
     if (!(key in document)) continue
     const value = clone(document[key])
-    if (isObject(value)) for (const sub of excludedSubPaths(rules, key)) setAt(value, sub, undefined)
+    if (isObject(value)) {
+      const excluded = excludedSubPaths(rules, key)
+      for (const sub of excluded) setAt(value, sub, undefined)
+      if (excluded.length && !Object.keys(value).length) continue
+    }
     out[key] = value
   }
   return out
@@ -80,11 +84,19 @@ export type PortableApplyResult = {
  * Writes portable values into a full Orca document, keeping the machine-specific sub-paths and every
  * non-synced key as they are. Key order of the document is preserved.
  */
-export function applyPortable(document: JsonObject, portable: JsonObject, rules: DomainRules): PortableApplyResult {
+export function applyPortable(document: JsonObject, portable: JsonObject, rules: DomainRules, removed: string[] = []): PortableApplyResult {
   const out = clone(document)
   const unknownKeys: string[] = []
   for (const key of rules.sync) {
-    if (!(key in portable)) continue
+    if (!(key in portable)) {
+      if (removed.includes(key)) {
+        const retained: JsonObject = {}
+        for (const sub of excludedSubPaths(rules, key)) setAt(retained, sub, getAt(document[key], sub))
+        if (Object.keys(retained).length) out[key] = retained
+        else delete out[key]
+      }
+      continue
+    }
     if (!(key in document)) {
       unknownKeys.push(key)
       continue

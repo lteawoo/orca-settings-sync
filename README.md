@@ -1,6 +1,6 @@
 # orca-settings-sync
 
-Keep [Orca](https://github.com/stablyai/orca) the same on every machine: settings, UI preferences, keybindings and plugins, synced through a git repository or folder **you** own. Think VS Code Settings Sync, bring-your-own-storage.
+Sync Orca settings, UI preferences, keyboard shortcuts and plugin lists through your own Git repository or shared folder. Review what each device will send and receive, and choose which value to keep when changes conflict. Settings Sync requires **Full access** to read your local profile, apply settings after Orca closes and run Git and the Orca CLI.
 
 > **Unofficial.** Not affiliated with or endorsed by Stably / the Orca project. It reads and writes Orca's local profile database, whose format can change between Orca releases; see [Compatibility](#compatibility).
 
@@ -17,16 +17,25 @@ Keep [Orca](https://github.com/stablyai/orca) the same on every machine: setting
 
 Never synced: workspaces, sessions, repositories, accounts, tokens, and machine-specific values (paths, shells, proxies, devices). The defaults live in [`rules/default.json`](rules/default.json).
 
-## Install
+## Orca plugin
 
-Requires Node.js 22.18+ and git.
+With Orca running, run `orca plugin install .` from this checkout on each machine. For development, use `orca plugin dev load .` to reload edits automatically. Review the access Orca lists and rerun the command with the approval fingerprint it prints.
 
-```sh
-npm install -g orca-settings-sync   # once published
-# or from a checkout: ./orca-sync (macOS/Linux) or orca-sync.cmd (Windows)
-```
+Open **Settings Sync** in the sidebar. Choose a Git URL and branch or a synced folder, then **Connect & check**. **Review changes** fetches the latest snapshot and previews outgoing and incoming changes. For conflicts, choose the values to keep before reviewing. Confirm with **Sync now** to publish and queue the incoming settings. Automatic sync starts after the first completed sync.
 
-## Use
+For a one-way overwrite, open **More sync actions** (⋯). Choose whether to replace this device’s synced settings with storage or replace storage with this device’s current settings. Review the changes, deletions, and pending changes that will be cancelled, then confirm. Incoming settings apply after Orca closes. Plugin installation and removal still use the plugin list.
+
+The status bar shows sync progress, conflicts, and changes waiting for Orca to close. Click it to check status. In the panel, review the current and incoming values before choosing **Apply on close & restart** or **Discard waiting**. The restart action waits for you to quit Orca.
+
+After syncing, use **Add** next to a missing catalog or **Install** next to a plugin. For a new catalog, review its access and choose **Approve & add**. Data-only plugins install immediately. For plugins that run code, review the execution level and requested permissions on each machine before choosing **Approve & install**. To uninstall a plugin, choose **Remove**, then **Confirm remove**. Install local-only plugins manually on each machine.
+
+The plugin’s **Language** setting (`language`) defaults to `auto` and follows Orca’s language when you open the panel. To choose a language for the panel, status bar, and notifications, use English (`en`), Korean (`ko`), Japanese (`ja`), Simplified Chinese (`zh-CN`), Traditional Chinese (`zh-TW`), Spanish (`es`), French (`fr`), German (`de`), Brazilian Portuguese (`pt-BR`), Russian (`ru`), or Turkish (`tr`).
+
+The command palette includes **Settings Sync: Review Changes**, **Settings Sync: Show Status**, and **Settings Sync: Apply When Orca Closes, Then Restart**. In the plugin’s settings, automatic sync defaults to every 15 minutes (minimum 5). You can turn it off, enable **Apply incoming changes when Orca closes** (off by default), or set **State folder** to share a custom sync history with the CLI.
+
+## CLI usage
+
+From a checkout, run the commands below with `./orca-sync` (macOS/Linux) or `orca-sync.cmd` (Windows). The CLI requires Node.js 22.18 or later. Git storage also requires Git.
 
 ```sh
 orca-sync init <git-url>        # a private repo you can push to (GitHub, GitLab, Gitea, a Gist clone URL…)
@@ -50,7 +59,7 @@ Orca owns its database while it runs, so settings, UI and keybinding changes for
 
 Queued changes are tracked against the value you had when they were planned, so anything you change in Orca meanwhile wins. `apply` lists them (`path: now → after`) and asks before writing; changes that wait for more than 7 days are flagged, and `orca-sync apply --discard` drops them so this machine keeps its values (the next sync then publishes those).
 
-Plugins are the opposite: they install through Orca's CLI and need Orca running. Plugins that run code ask for approval on every machine; `orca-sync` shows what they request and never approves for you.
+Keep Orca running to manage plugins through the panel or with `orca-sync plugins`. Both show the permissions requested by plugins that run code and ask for your approval on each machine.
 
 ## Your storage
 
@@ -95,11 +104,10 @@ Stored with OS encryption (DPAPI / Keychain), so they cannot move: Jira/Linear s
 
 ## Compatibility
 
-Developed against Orca 1.4.282 on Windows. macOS and Linux paths follow Electron conventions and still need confirming; reports welcome. Orca releases often; if its profile format changes, `orca-sync` stops with an error instead of writing.
+Verified with Orca 1.4.280 on macOS and Orca 1.4.282 on Windows. Linux still needs confirmation. If Orca’s profile format changes, `orca-sync` stops before writing.
 
 ## Roadmap
 
-- An Orca plugin (status bar + commands) on top of the same engine (`orca-settings-sync/engine`).
 - Ask upstream for an official settings export/import API, which would remove the database dependency.
 - Per-profile sync, optional encryption of the storage.
 
