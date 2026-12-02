@@ -19,7 +19,7 @@ test('every supported language defines all messages with the same placeholders',
   assert.deepEqual([...SUPPORTED_LOCALES].sort(), Object.keys(dictionaries).sort())
   const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
   const setting = manifest.contributes.settings.find((entry: { key: string }) => entry.key === 'language')
-  assert.equal(setting.default, 'en')
+  assert.equal(setting.default, 'auto')
   assert.deepEqual(setting.enum, ['auto', ...SUPPORTED_LOCALES])
   const keys = (Object.keys(en) as MessageKey[]).sort()
   const placeholders = (value: string) => (value.match(/\{\w+\}/g) ?? []).sort()

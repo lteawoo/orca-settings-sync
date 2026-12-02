@@ -39,7 +39,7 @@ for (const [language, orcaLocale, expectedLocale] of [
   ['ko', 'en-US', 'ko'],
   ['auto', 'ja-JP', 'ja'],
   ['en', 'ko-KR', 'en'],
-  [undefined, 'ja-JP', 'en'],
+  [undefined, 'ja-JP', 'ja'],
   ['unsupported', 'ja-JP', 'en'],
 ] as const) {
   test(`loading uses ${language ?? 'the default language'} while sync status is pending`, async t => {

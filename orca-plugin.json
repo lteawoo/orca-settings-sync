@@ -4,7 +4,7 @@
   "pluginApi": 1,
   "id": "settings-sync",
   "name": "Settings Sync",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Sync Orca settings, keybindings and plugins across machines through a git repo or folder you own. Unofficial. Reads and writes Orca's local profile database and runs git on this machine.",
   "publisher": "lteawoo",
   "author": { "name": "taeu" },
@@ -44,7 +44,7 @@
         "type": "string",
         "enum": ["auto", "en", "ko", "ja", "zh-CN", "zh-TW", "es", "fr", "de", "pt-BR", "ru", "tr"],
         "enumLabels": ["Auto (follow Orca)", "English", "한국어", "日本語", "简体中文", "繁體中文", "Español", "Français", "Deutsch", "Português (Brasil)", "Русский", "Türkçe"],
-        "default": "en"
+        "default": "auto"
       },
       {
         "key": "autoSync",

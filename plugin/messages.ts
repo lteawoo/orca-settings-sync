@@ -38,7 +38,7 @@ export function resolveLocale(tag?: string): SupportedLocale {
 }
 
 export function configuredLocale(language: unknown, autoLocale?: string): SupportedLocale {
-  if (language === 'auto') return resolveLocale(autoLocale)
+  if (language === undefined || language === 'auto') return resolveLocale(autoLocale)
   return SUPPORTED_LOCALES.find(tag => tag === language) ?? 'en'
 }
 

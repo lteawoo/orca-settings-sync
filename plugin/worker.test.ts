@@ -20,6 +20,8 @@ import { m } from './messages.ts'
 import type { SyncStatusPayload } from './protocol.ts'
 import * as worker from './worker.ts'
 
+// Without an open panel, auto mode follows the OS locale, like the worker does.
+const osLocale = Intl.DateTimeFormat().resolvedOptions().locale
 const remoteTargetVariables = ['ORCA_ENVIRONMENT', 'ORCA_PAIRING_CODE', 'ORCA_REMOTE_PAIRING']
 
 async function fixture(t: TestContext, applyOnExit = false) {
@@ -67,12 +69,12 @@ test('unconfigured worker checks once, updates the status bar, and answers comma
   assert.equal(state.configured, false)
   assert.equal(state.stateHome, store.home)
   assert.equal(existsSync(store.home), false)
-  assert.equal((host.callsOf('statusBar.update').at(-1) as { text: string }).text, m('setupText'))
+  assert.equal((host.callsOf('statusBar.update').at(-1) as { text: string }).text, m('setupText', {}, osLocale))
   const posts = view.posts.length
   assert.deepEqual(await view.request('sync.getState'), state)
   assert.equal(view.posts.length, posts)
-  assert.equal(await view.command('sync.status'), m('setupTip'))
-  assert.equal(await view.command('sync.now'), m('setupTip'))
+  assert.equal(await view.command('sync.status'), m('setupTip', {}, osLocale))
+  assert.equal(await view.command('sync.now'), m('setupTip', {}, osLocale))
 })
 
 test('init validates Git and folder input, proves storage access and resets history only on a successful switch', async t => {
@@ -103,7 +105,7 @@ test('two machines publish and queue incoming changes, notify once, refresh with
   const { view, root, target, paths, host, store } = await fixture(t)
   const other = machine(join(root, 'other'), baseSettings(), target)
   await view.request('sync.init', target)
-  assert.equal(await view.command('sync.now'), m('reviewPanel'))
+  assert.equal(await view.command('sync.now'), m('reviewPanel', {}, osLocale))
   assert.equal(readStorageSnapshot(target.path), null)
   const firstReview = (await view.request('sync.getState')).review!
   await view.request('sync.confirm', { token: firstReview.token, decisions: {} })
@@ -124,7 +126,7 @@ test('two machines publish and queue incoming changes, notify once, refresh with
   assert.equal(settingsOf(paths).theme, 'dark')
   assert.deepEqual(state.waiting.map(c => [c.path, c.before, c.after]), [['settings.theme', '"dark"', '"light"']])
   assert.equal((host.callsOf('statusBar.update').at(-1) as { text: string }).text, '↻ 1')
-  assert.equal((host.callsOf('notifications.show').at(-1) as { title: string }).title, m('notifyIncomingTitle'))
+  assert.equal((host.callsOf('notifications.show').at(-1) as { title: string }).title, m('notifyIncomingTitle', {}, osLocale))
   assert.equal(view.posts.at(-1)?.event, 'sync.stateChanged')
   assert.deepEqual(view.posts.at(-1)?.payload, state)
   assert.equal((view.posts.at(-2)?.payload as SyncStatusPayload).busy, true)
