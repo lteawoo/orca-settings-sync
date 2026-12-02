@@ -1,10 +1,30 @@
-# orca-settings-sync
+# Orca Settings Sync
 
-Sync Orca settings, UI preferences, keyboard shortcuts and plugin lists through your own Git repository or shared folder. Review what each device will send and receive, and choose which value to keep when changes conflict. Settings Sync requires **Full access** to read your local profile, apply settings after Orca closes and run Git and the Orca CLI.
+**English** · [한국어](README.ko.md)
 
-> **Unofficial.** Not affiliated with or endorsed by Stably / the Orca project. It reads and writes Orca's local profile database, whose format can change between Orca releases; see [Compatibility](#compatibility).
+Take your Orca settings and keyboard shortcuts from your laptop to your next machine. Connect your own Git repository or shared folder to see what each device will send and receive before you sync.
 
-[한국어](README.ko.md)
+![Settings Sync panel with one change to publish and one to fetch](images/review.png)
+
+This device sends its terminal font size change (14 to 16) and receives the theme change from storage (dark to light).
+
+## Quick start
+
+This community plugin is unaffiliated with Stably and the Orca project. It requires **Full access** to read your local profile, apply changes after Orca closes and run Git and the Orca CLI. Orca’s profile format can change between releases. [Tested Orca versions](#compatibility)
+
+1. On each machine, open Orca and install the plugin from a terminal.
+
+   ```sh
+   git clone https://github.com/lteawoo/orca-settings-sync.git
+   cd orca-settings-sync
+   orca plugin install .
+   ```
+
+2. Review the permissions Orca lists, then rerun the install command with the approval fingerprint it prints.
+3. Open **Settings Sync** in the sidebar. Choose the same storage on both machines: a private Git repository and branch you can push to, or a folder shared between the devices. Select **Connect & check**.
+4. Select **Review changes** to see what will be sent and received. If a setting has a conflict, pick the value to keep and review again. Select **Sync now** to publish changes and queue incoming settings for application after Orca closes.
+
+Automatic sync starts after the first completed sync.
 
 ## What syncs
 
@@ -17,11 +37,13 @@ Sync Orca settings, UI preferences, keyboard shortcuts and plugin lists through 
 
 Never synced: workspaces, sessions, repositories, accounts, tokens, and machine-specific values (paths, shells, proxies, devices). The defaults live in [`rules/default.json`](rules/default.json).
 
+## What if both devices change the same setting?
+
+If the same setting changes to different values after the last sync, you choose which value to keep. Here you can keep this device’s **One Dark** terminal theme or take **Solarized Dark** from storage, then review your changes.
+
+![Conflict panel comparing the terminal theme on this device with the one in storage](images/conflict.png)
+
 ## Orca plugin
-
-With Orca running, run `orca plugin install .` from this checkout on each machine. For development, use `orca plugin dev load .` to reload edits automatically. Review the access Orca lists and rerun the command with the approval fingerprint it prints.
-
-Open **Settings Sync** in the sidebar. Choose a Git URL and branch or a synced folder, then **Connect & check**. **Review changes** fetches the latest snapshot and previews outgoing and incoming changes. For conflicts, choose the values to keep before reviewing. Confirm with **Sync now** to publish and queue the incoming settings. Automatic sync starts after the first completed sync.
 
 For a one-way overwrite, open **More sync actions** (⋯). Choose whether to replace this device’s synced settings with storage or replace storage with this device’s current settings. Review the changes, deletions, and pending changes that will be cancelled, then confirm. Incoming settings apply after Orca closes. Plugin installation and removal still use the plugin list.
 
@@ -113,6 +135,8 @@ Verified with Orca 1.4.280 on macOS and Orca 1.4.282 on Windows. On Ubuntu 24.04
 
 ## Develop
 
+Run `orca plugin dev load .` from the checkout to reload plugin edits automatically.
+
 ```sh
 npm install
 npm test            # unit + two-machine integration tests (folder and git storage)
@@ -124,4 +148,4 @@ Source is TypeScript that Node runs directly (erasable syntax only); `npm run bu
 
 ## License
 
-MIT
+[MIT](LICENSE)
