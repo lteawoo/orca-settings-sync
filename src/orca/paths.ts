@@ -1,6 +1,6 @@
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, join, resolve, win32 } from 'node:path'
+import { join, posix, resolve, win32 } from 'node:path'
 
 /**
  * Orca profile locations verified on macOS 1.4.280, Windows 1.4.282, and Ubuntu ARM64 1.4.285.
@@ -99,7 +99,7 @@ export function orcaAppLaunch({
 }: AppLaunchOptions = {}): { command: string; args: string[] } | null {
   if (env.ORCA_APP) return { command: env.ORCA_APP, args: [] }
   const isOrcaExecutable = platform === 'linux'
-    ? linuxAppNames.includes(basename(execPath))
+    ? linuxAppNames.includes(posix.basename(execPath))
     : /orca(\.exe)?$/i.test(execPath)
   if (electron && isOrcaExecutable) return { command: execPath, args: [] }
   if (platform === 'win32') {
@@ -109,7 +109,7 @@ export function orcaAppLaunch({
   if (platform === 'darwin') return { command: 'open', args: ['-a', 'Orca'] }
   if (platform === 'linux') {
     // Probe desktop bundle paths only, since the CLI has the same name.
-    const exe = linuxInstallDirs.flatMap(dir => linuxAppNames.map(name => join(dir, name))).find(isExecutable)
+    const exe = linuxInstallDirs.flatMap(dir => linuxAppNames.map(name => posix.join(dir, name))).find(isExecutable)
     if (exe) return { command: exe, args: [] }
   }
   return null
