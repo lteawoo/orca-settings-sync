@@ -213,8 +213,11 @@ test('custom key approval is local to a profile and storage and only covers the 
   editSettings(b.paths, settings => { settings.terminalFontSize = 22 })
   const inputs = prepare(b)
   assert.deepEqual(inputs.keyReview.keys, approval.keys)
-  execute(b, overwritePlan(inputs, 'local'), { applyLocal: true })
-  assert.equal(readStorageSnapshot(storage.path)!.snapshot.settings.custom, 'a')
+  editSettings(a.paths, settings => { settings.custom = 'newer' })
+  syncOnce(a)
+  assert.throws(() => execute(b, overwritePlan(inputs, 'local'), { applyLocal: true }), PushRejectedError)
+  execute(b, overwritePlan(prepare(b), 'local'), { applyLocal: true })
+  assert.equal(readStorageSnapshot(storage.path)!.snapshot.settings.custom, 'newer')
   assert.equal(settingsOf(b.paths).custom, 'b')
   assert.equal(readStorageSnapshot(storage.path)!.snapshot.settings.terminalFontSize, 22)
   const other = createStorage({ type: 'folder', path: join(root, 'other') }, a.state.gitDir)
@@ -265,7 +268,7 @@ test('existing and new backups are private, and the owner can restore the databa
   }
   const state = new ToolState(root)
   const ctx = machine(join(root, 'machine'), baseSettings(), { type: 'folder', path: join(root, 'store') })
-  const fresh = state.backupDir()
+  const fresh = state.createBackupDir()
   const db = backupDatabase(ctx.paths, fresh)
   const keys = backupKeybindings(keyFile, fresh)!
   editSettings(ctx.paths, s => { s.theme = 'light' })

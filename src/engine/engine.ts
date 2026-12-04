@@ -100,9 +100,9 @@ function approvalScope(ctx: EngineContext): string {
   return createHash('sha256').update(stableStringify([ctx.paths.profileDir, ctx.storage.describe()])).digest('hex')
 }
 
-function keyPolicy(ctx: EngineContext) {
+function keyPolicy(ctx: EngineContext, overlay = readStorageOverlay(ctx.storage.dir)) {
   const defaults = loadDefaultRules()
-  const rules = applyOverlay(defaults, readStorageOverlay(ctx.storage.dir))
+  const rules = applyOverlay(defaults, overlay)
   const scope = approvalScope(ctx)
   const approved = new Set(ctx.state.readKeyApprovals(ctx.paths.profileId, scope))
   const keys: string[] = []
@@ -129,6 +129,7 @@ export function approveKeyReview(ctx: EngineContext, token: string): boolean {
 }
 
 export type SyncInputs = {
+  storageRevision: string
   keyReview: KeyReview
   held: Record<Domain, JsonObject>
   rules: Rules
@@ -146,7 +147,9 @@ export function prepare(ctx: EngineContext): SyncInputs {
 /** Reads an already refreshed storage and the local state under the same sync lock. */
 export function readInputs(ctx: EngineContext): SyncInputs {
   const stored = readStorageSnapshot(ctx.storage.dir)
-  const { rules, review } = keyPolicy(ctx)
+  const overlay = readStorageOverlay(ctx.storage.dir)
+  const storageRevision = revisionOf(stored, overlay)
+  const { rules, review } = keyPolicy(ctx, overlay)
   const remote = stored?.snapshot ?? null
   const base = ctx.state.readBase(ctx.paths.profileId)
   const held: Record<Domain, JsonObject> = { settings: {}, ui: {} }
@@ -165,7 +168,7 @@ export function readInputs(ctx: EngineContext): SyncInputs {
   return {
     rules,
     local: readLocal(ctx, rules),
-    keyReview: review, held, remote,
+    storageRevision, keyReview: review, held, remote,
     remoteMeta: stored?.meta ?? null,
     base,
   }
@@ -234,7 +237,14 @@ export type ExecuteResult = {
   apply: ApplyOutcome
 }
 
+function revisionOf(stored: ReturnType<typeof readStorageSnapshot>, overlay: ReturnType<typeof readStorageOverlay>): string {
+  return createHash('sha256').update(stableStringify([stored, overlay])).digest('hex')
+}
+
 export function execute(ctx: EngineContext, plan: SyncPlan, options: { applyLocal: boolean }): ExecuteResult {
+  if (revisionOf(readStorageSnapshot(ctx.storage.dir), readStorageOverlay(ctx.storage.dir)) !== plan.storageRevision) {
+    throw new PushRejectedError('Storage changed since the review. Refresh and try again.')
+  }
   const findings = scanForSecrets({ settings: plan.merged.settings, ui: plan.merged.ui, keybindings: plan.merged.keybindings })
   if (findings.length > 0) throw new SecretsFoundError(findings)
 
@@ -376,7 +386,7 @@ export function applyPending(ctx: EngineContext, rules: Rules = currentRules(ctx
   const blockedBy = findRunningOrca(ctx.paths).filter((h) => h.blocking)
   if (blockedBy.length > 0) return record(ctx, rules, 'blocked', { blockedBy })
 
-  const backupDir = ctx.state.backupDir()
+  const backupDir = ctx.state.createBackupDir()
   const dbBackup = backupDatabase(ctx.paths, backupDir)
   const touched = new Set(waiting.map((c) => c.path[0]))
   const keybindingsBackup = touched.has('keybindings') ? backupKeybindings(ctx.paths.keybindingsFile, backupDir) : null

@@ -39,8 +39,11 @@ export class ToolState {
     return join(this.home, 'backups')
   }
   backupDir(at: Date = new Date()): string {
-    privateBackupDir(this.backupsRoot)
     return join(this.backupsRoot, at.toISOString().replace(/[:.]/g, '-'))
+  }
+  createBackupDir(): string {
+    privateBackupDir(this.backupsRoot)
+    return this.backupDir()
   }
   /** Keeps the newest `keep` backups. Folder names are ISO times, so name order is age order. */
   pruneBackups(keep: number): string[] {

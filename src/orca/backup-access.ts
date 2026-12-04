@@ -5,10 +5,11 @@ import { join } from 'node:path'
 // Pass paths as data, including paths containing spaces, quotes or wildcard characters.
 const windowsAcl = `
 $ErrorActionPreference = 'Stop'
+$env:PSModulePath = Join-Path $PSHOME 'Modules'
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
 foreach ($path in (ConvertFrom-Json $env:ORCA_BACKUP_PATHS)) {
   $item = Get-Item -LiteralPath $path -Force
-  $acl = Get-Acl -LiteralPath $path
+  $acl = $item.GetAccessControl()
   if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {
     $acl.SetOwner($sid)
   }
@@ -17,8 +18,8 @@ foreach ($path in (ConvertFrom-Json $env:ORCA_BACKUP_PATHS)) {
   $inherit = if ($item.PSIsContainer) { 'ContainerInherit, ObjectInherit' } else { 'None' }
   $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', $inherit, 'None', 'Allow')
   $acl.AddAccessRule($rule)
-  Set-Acl -LiteralPath $path -AclObject $acl
-  $check = Get-Acl -LiteralPath $path
+  $item.SetAccessControl($acl)
+  $check = $item.GetAccessControl()
   $entries = @($check.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
   if ($check.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value -or !$check.AreAccessRulesProtected -or $entries.Count -ne 1 -or $entries[0].IdentityReference.Value -ne $sid.Value) {
     throw "Cannot restrict access to $path"
