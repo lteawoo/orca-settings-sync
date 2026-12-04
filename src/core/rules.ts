@@ -37,6 +37,19 @@ export function loadDefaultRules(): Rules {
   return rules
 }
 
+/** These device-local settings cannot be shared, even by a storage-supplied overlay. */
+const privateKeys = new Set([
+  'httpProxyUrl', 'httpProxyBypassRules', 'codexManagedAccounts', 'claudeManagedAccounts',
+  'activeCodexManagedAccountId', 'activeCodexManagedAccountIdsByRuntime',
+  'activeClaudeManagedAccountId', 'activeClaudeManagedAccountIdsByRuntime',
+  'localAccountRuntime', 'localAccountWslDistro', 'opencodeSessionCookie', 'opencodeWorkspaceId',
+  'minimaxGroupId', 'agentDefaultEnv', 'nativeChatShellEnvironmentVariables', 'agentCmdOverrides', 'pluginConsents',
+])
+
+export function isPrivateKey(key: string): boolean {
+  return privateKeys.has(key) || Object.hasOwn(Object.prototype, key) || key === 'prototype'
+}
+
 export function applyOverlay(rules: Rules, overlay: RulesOverlay | null): Rules {
   if (!overlay) return rules
   const out = clone(rules)
@@ -44,7 +57,7 @@ export function applyOverlay(rules: Rules, overlay: RulesOverlay | null): Rules 
     const o = overlay[domain]
     if (!o) continue
     const unsync = new Set(o.unsync ?? [])
-    out[domain].sync = [...new Set([...out[domain].sync, ...(o.sync ?? [])])].filter((key) => !unsync.has(key))
+    out[domain].sync = [...new Set([...out[domain].sync, ...(o.sync ?? [])])].filter((key) => typeof key === 'string' && !isPrivateKey(key) && !unsync.has(key))
     out[domain].ignore = [...new Set([...(out[domain].ignore ?? []), ...unsync])]
     out[domain].excludePaths = [...new Set([...(out[domain].excludePaths ?? []), ...(o.excludePaths ?? [])])]
   }
@@ -62,7 +75,7 @@ function excludedSubPaths(rules: DomainRules, key: string): string[][] {
 export function extractPortable(document: JsonObject, rules: DomainRules): JsonObject {
   const out: JsonObject = {}
   for (const key of rules.sync) {
-    if (!(key in document)) continue
+    if (!Object.hasOwn(document, key)) continue
     const value = clone(document[key])
     if (isObject(value)) {
       const excluded = excludedSubPaths(rules, key)
@@ -97,7 +110,7 @@ export function applyPortable(document: JsonObject, portable: JsonObject, rules:
       }
       continue
     }
-    if (!(key in document)) {
+    if (!Object.hasOwn(document, key)) {
       unknownKeys.push(key)
       continue
     }

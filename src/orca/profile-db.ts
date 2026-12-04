@@ -1,6 +1,6 @@
+import { privateBackupFile } from './backup-access.ts'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { copyFileSync, existsSync, readFileSync, rmSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import type { JsonObject } from '../core/json.ts'
 import type { OrcaPaths } from './paths.ts'
@@ -186,8 +186,7 @@ export function restoreDatabase(paths: OrcaPaths, backupFile: string): void {
 
 /** A consistent single-file copy (VACUUM INTO). */
 export function backupDatabase(paths: OrcaPaths, targetDir: string): string {
-  mkdirSync(targetDir, { recursive: true })
-  const target = join(targetDir, 'profile-state.db')
+  const target = privateBackupFile(targetDir, 'profile-state.db')
   const db = openDatabase(paths, true)
   try {
     db.prepare('VACUUM INTO ?').run(target)

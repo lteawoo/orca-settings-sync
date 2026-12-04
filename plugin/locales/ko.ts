@@ -46,6 +46,8 @@ export const ko: Record<MessageKey, string> = {
   noOverwrite: '덮어쓸 변경이 없습니다.',
   compareFull: '전체 값 비교',
   waitingChanged: '대기 변경이 바뀌었습니다. 갱신된 목록을 확인해 주세요.',
+  newKeys: '이 기기에서 승인 대기 중인 새 설정: {keys}',
+  approveKeys: '이 설정의 동기화 허용',
   reviewChanges: '변경 확인',
   reviewChanged: '미리보기 이후 변경이 생겼습니다. 다시 확인한 뒤 동기화하세요.',
   reviewPanel: '사이드바의 Settings Sync에서 변경 내용을 확인하고 동기화하세요.',

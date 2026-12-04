@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readdirSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { writeJsonFile } from '../src/core/json.ts'
-import { applyPending, discardPending, execute, merge, prepare, PushRejectedError } from '../src/engine/engine.ts'
+import { approveKeyReview, applyPending, overwritePlan, discardPending, execute, merge, prepare, PushRejectedError } from '../src/engine/engine.ts'
 import { createStorage } from '../src/storage/storage.ts'
+import { readStorageSnapshot, writeStorageSnapshot } from '../src/core/snapshot.ts'
+import { backupKeybindings } from '../src/orca/keybindings.ts'
 import { ToolState } from '../src/engine/state.ts'
 import { backupDatabase, restoreDatabase, verifyDocuments, writeDocuments } from '../src/orca/profile-db.ts'
 import { baseSettings, editSettings, machine, setOrcaRunning, settingsOf, syncOnce, tempDir } from './helpers.ts'
@@ -86,6 +88,7 @@ test('keys an older Orca does not know stay in the storage', () => {
   writeJsonFile(join(root, 'storage', 'allowlist.json'), { settings: { sync: ['brandNewSetting'] } })
   const newer = machine(join(root, 'newer'), { ...baseSettings(), brandNewSetting: 'on' }, storage)
   const older = machine(join(root, 'older'), baseSettings(), storage)
+  for (const ctx of [newer, older]) assert.ok(approveKeyReview(ctx, prepare(ctx).keyReview.token))
   syncOnce(newer)
 
   const first = syncOnce(older)
@@ -186,4 +189,104 @@ test('switching Git storage to an empty remote starts with an empty snapshot and
   assert.equal(prepare({ ...ctx, storage }).remote, null)
   assert.equal(syncOnce({ ...ctx, storage }).result.published, 'pushed')
   assert.equal(execFileSync('git', ['rev-list', '--count', 'main'], { cwd: second, encoding: 'utf8' }).trim(), '1')
+})
+
+test('custom key approval is local to a profile and storage and only covers the reviewed list', t => {
+  const root = tempDir('consent')
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const storage = { type: 'folder' as const, path: join(root, 'storage') }
+  const a = machine(join(root, 'a'), { ...baseSettings(), custom: 'a' }, storage)
+  const b = machine(join(root, 'b'), { ...baseSettings(), custom: 'b' }, storage)
+  const overlay = join(storage.path, 'allowlist.json')
+  writeJsonFile(overlay, { settings: { sync: ['custom'] } })
+  const initial = prepare(a).keyReview
+  assert.deepEqual(initial.keys, ['settings.custom'])
+  writeJsonFile(overlay, { settings: { sync: ['custom', 'another'] } })
+  assert.equal(approveKeyReview(a, initial.token), false)
+  syncOnce(a)
+  assert.equal(readStorageSnapshot(storage.path)!.snapshot.settings.custom, undefined)
+  const approval = prepare(a).keyReview
+  assert.equal(approveKeyReview(b, approval.token), false)
+  assert.ok(approveKeyReview(a, approval.token))
+  syncOnce(a)
+  assert.equal(readStorageSnapshot(storage.path)!.snapshot.settings.custom, 'a')
+  editSettings(b.paths, settings => { settings.terminalFontSize = 22 })
+  const inputs = prepare(b)
+  assert.deepEqual(inputs.keyReview.keys, approval.keys)
+  execute(b, overwritePlan(inputs, 'local'), { applyLocal: true })
+  assert.equal(readStorageSnapshot(storage.path)!.snapshot.settings.custom, 'a')
+  assert.equal(settingsOf(b.paths).custom, 'b')
+  assert.equal(readStorageSnapshot(storage.path)!.snapshot.settings.terminalFontSize, 22)
+  const other = createStorage({ type: 'folder', path: join(root, 'other') }, a.state.gitDir)
+  writeJsonFile(join(other.dir, 'allowlist.json'), { settings: { sync: ['custom'] } })
+  assert.deepEqual(prepare({ ...a, storage: other }).keyReview.keys, ['settings.custom'])
+})
+
+test('blocked settings from an old overlay, base, snapshot or queue never reach a device or a new publication', t => {
+  const root = tempDir('upgrade')
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const storage = { type: 'folder' as const, path: join(root, 'storage') }
+  const ctx = machine(root, { ...baseSettings(), pluginConsents: 'device' }, storage)
+  writeJsonFile(join(storage.path, 'allowlist.json'), { settings: { sync: ['pluginConsents', 'opencodeSessionCookie'] } })
+  syncOnce(ctx)
+  const stored = readStorageSnapshot(storage.path)!
+  stored.snapshot.settings.pluginConsents = 'legacy'
+  writeStorageSnapshot(storage.path, stored.snapshot, stored.meta)
+  ctx.state.writeBase(ctx.paths.profileId, stored.snapshot)
+  ctx.state.writePending(ctx.paths.profileId, { createdAt: '', changes: [{
+    path: ['settings', 'pluginConsents'], expected: undefined, target: 'legacy',
+  }] })
+  assert.equal(applyPending(ctx).status, 'nothing')
+  assert.equal(ctx.state.readPending(ctx.paths.profileId), null)
+  editSettings(ctx.paths, s => { s.terminalFontSize = 24 })
+  const inputs = prepare(ctx)
+  assert.deepEqual(inputs.keyReview.keys, [])
+  for (const plan of [overwritePlan(inputs, 'remote'), overwritePlan(inputs, 'local'), merge(inputs, () => 'remote')]) {
+    assert.equal(plan.merged.settings.pluginConsents, undefined)
+  }
+  syncOnce(ctx)
+  assert.equal(settingsOf(ctx.paths).pluginConsents, 'device')
+  assert.equal(readStorageSnapshot(storage.path)!.snapshot.settings.pluginConsents, undefined)
+})
+
+test('existing and new backups are private, and the owner can restore the database', t => {
+  const windows = process.platform === 'win32'
+  const root = windows ? tempDir('backup-access') : mkdtempSync('/tmp/orca-backup-access-')
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const backups = join(root, 'backups')
+  const legacy = join(backups, '2026-01-01T00-00-00-000Z')
+  mkdirSync(legacy, { recursive: true })
+  const keyFile = join(legacy, 'keybindings.json')
+  writeFileSync(keyFile, '{}')
+  if (!windows) {
+    chmodSync(root, 0o755)
+    chmodSync(legacy, 0o755)
+    chmodSync(keyFile, 0o644)
+  }
+  const state = new ToolState(root)
+  const ctx = machine(join(root, 'machine'), baseSettings(), { type: 'folder', path: join(root, 'store') })
+  const fresh = state.backupDir()
+  const db = backupDatabase(ctx.paths, fresh)
+  const keys = backupKeybindings(keyFile, fresh)!
+  editSettings(ctx.paths, s => { s.theme = 'light' })
+  restoreDatabase(ctx.paths, db)
+  assert.equal(settingsOf(ctx.paths).theme, 'dark')
+  assert.equal(readFileSync(keys, 'utf8'), '{}')
+  if (!windows) {
+    for (const dir of [backups, legacy, fresh]) assert.equal(statSync(dir).mode & 0o777, 0o700)
+    for (const file of [keyFile, keys, db]) assert.equal(statSync(file).mode & 0o777, 0o600)
+  }
+  // Hosted runners have the privileges to check reads as a separate local user.
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    const control = join(root, 'control.txt')
+    writeFileSync(control, 'readable', { mode: 0o644 })
+    if (windows) {
+      execFileSync('pwsh', ['-NoProfile', '-File', join(import.meta.dirname, 'windows-backup-access.ps1'), root, control, keyFile, db, keys])
+    } else {
+      assert.equal(execFileSync('sudo', ['-n', '-u', 'nobody', '/bin/cat', control], { encoding: 'utf8' }), 'readable')
+      for (const file of [keyFile, keys, db]) {
+        assert.throws(() => execFileSync('sudo', ['-n', '-u', 'nobody', '/bin/cat', file], { stdio: 'pipe' }), /Permission denied/i)
+      }
+    }
+  }
 })

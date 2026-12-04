@@ -210,6 +210,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       return perform({ kind: 'read' })
     })),
     orca.panels.handle('sync.check', () => run({ kind: 'check' })),
+    orca.panels.handle('sync.approveKeys', input => run({ kind: 'approveKeys', token: input.token })),
     orca.panels.handle('sync.review', choices => run({ kind: 'review', choices })),
     orca.panels.handle('sync.confirm', input => run({ kind: 'confirm', token: input.token, choices: { decisions: input.decisions } })),
     orca.panels.handle('sync.cancelReview', () => run({ kind: 'read' })),

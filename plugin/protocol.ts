@@ -96,6 +96,7 @@ export type SyncStatusPayload = {
   waitingRelaunch: boolean
   /** Incoming settings a sync would queue, excluding changes already waiting. */
   incomingCount?: number
+  keyReview?: { keys: string[]; token: string }
   outgoingCount: number
   unsupported: string[]
   unclassified: UnclassifiedGroup[]
@@ -115,6 +116,7 @@ declare module 'orca' {
     'sync.previewOverwrite': { input: { source: ConflictSide }; output: OverwritePreview }
     'sync.confirmOverwrite': { input: { source: ConflictSide; token: string }; output: SyncStatusPayload }
     'sync.check': { output: SyncStatusPayload }
+    'sync.approveKeys': { input: { token: string }; output: SyncStatusPayload }
     'sync.review': { input: SyncRunInput | undefined; output: SyncStatusPayload }
     'sync.cancelReview': { output: SyncStatusPayload }
     'sync.confirm': { input: { token: string; decisions: Record<string, ConflictSide> }; output: SyncStatusPayload }

@@ -1,5 +1,5 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { copyFileSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { privateBackupFile } from './backup-access.ts'
 import { isObject, writeTextFile, type JsonObject } from '../core/json.ts'
 
 /**
@@ -32,8 +32,7 @@ export function restoreKeybindings(file: string, backupFile: string | null): voi
 
 export function backupKeybindings(file: string, targetDir: string): string | null {
   if (!existsSync(file)) return null
-  mkdirSync(targetDir, { recursive: true })
-  const target = join(targetDir, 'keybindings.json')
-  copyFileSync(file, target)
+  const target = privateBackupFile(targetDir, 'keybindings.json')
+  writeFileSync(target, readFileSync(file))
   return target
 }

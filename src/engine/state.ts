@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, rmSync } from 'node:fs'
+import { privateBackupDir, protectExistingBackups } from '../orca/backup-access.ts'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { readJsonFile, removeFile, writeJsonFile } from '../core/json.ts'
@@ -25,6 +26,7 @@ export class ToolState {
   readonly home: string
   constructor(home: string = toolHome()) {
     this.home = home
+    protectExistingBackups(this.backupsRoot)
   }
 
   get configFile(): string {
@@ -37,6 +39,7 @@ export class ToolState {
     return join(this.home, 'backups')
   }
   backupDir(at: Date = new Date()): string {
+    privateBackupDir(this.backupsRoot)
     return join(this.backupsRoot, at.toISOString().replace(/[:.]/g, '-'))
   }
   /** Keeps the newest `keep` backups. Folder names are ISO times, so name order is age order. */
@@ -55,6 +58,15 @@ export class ToolState {
   }
   writeConfig(config: ToolConfig): void {
     writeJsonFile(this.configFile, config)
+  }
+
+  readKeyApprovals(profileId: string, scope: string): string[] {
+    return readJsonFile<string[]>(join(this.profileDir(profileId), 'approvals', scope + '.json')) ?? []
+  }
+
+  approveKeys(profileId: string, scope: string, keys: string[]): void {
+    const approved = new Set([...this.readKeyApprovals(profileId, scope), ...keys])
+    writeJsonFile(join(this.profileDir(profileId), 'approvals', scope + '.json'), [...approved].sort())
   }
 
   readBase(profileId: string): Snapshot | null {

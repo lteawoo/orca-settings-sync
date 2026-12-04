@@ -8,6 +8,7 @@ import {
   DOMAINS,
   extractPortable,
   loadDefaultRules,
+  isPrivateKey,
   unclassifiedKeys,
   type Domain,
   type Rules,
@@ -74,15 +75,62 @@ export function readLocal(ctx: EngineContext, rules: Rules): LocalState {
     ...(keybindings ? { keybindings } : {}),
     plugins: readPluginsState(ctx.paths),
   }
-  const { snapshot: effective, outstanding } = withPending(actual, ctx.state.readPending(ctx.paths.profileId))
+  const pending = ctx.state.readPending(ctx.paths.profileId)
+  const unsupported: PendingChange[] = []
+  if (pending) pending.changes = pending.changes.filter(change => {
+    const [domain, key] = change.path
+    if (domain !== 'settings' && domain !== 'ui') return true
+    if (!key || isPrivateKey(key)) return false
+    if (rules[domain].sync.includes(key)) return true
+    // Keep the old-client diagnostic, without feeding an unknown value back into the merge.
+    if (!Object.hasOwn(documents.get(domain) ?? {}, key)) unsupported.push(change)
+    return false
+  })
+  const { snapshot: effective, outstanding } = withPending(actual, pending)
   const unclassified = {} as Record<Domain, string[]>
   for (const domain of DOMAINS) unclassified[domain] = unclassifiedKeys(documents.get(domain) ?? {}, rules[domain])
-  return { documents, actual, effective, outstanding, unclassified }
+  return { documents, actual, effective, outstanding: [...outstanding, ...unsupported], unclassified }
 }
 
 // ---------------------------------------------------------------- prepare + merge
 
+export type KeyReview = { keys: string[]; token: string }
+
+function approvalScope(ctx: EngineContext): string {
+  return createHash('sha256').update(stableStringify([ctx.paths.profileDir, ctx.storage.describe()])).digest('hex')
+}
+
+function keyPolicy(ctx: EngineContext) {
+  const defaults = loadDefaultRules()
+  const rules = applyOverlay(defaults, readStorageOverlay(ctx.storage.dir))
+  const scope = approvalScope(ctx)
+  const approved = new Set(ctx.state.readKeyApprovals(ctx.paths.profileId, scope))
+  const keys: string[] = []
+  for (const domain of DOMAINS) {
+    rules[domain].sync = rules[domain].sync.filter(key => {
+      const path = domain + '.' + key
+      if (isPrivateKey(key)) return false
+      if (defaults[domain].sync.includes(key) || approved.has(path)) return true
+      keys.push(path)
+      return false
+    })
+  }
+  keys.sort()
+  const token = createHash('sha256').update(stableStringify([scope, keys])).digest('hex')
+  return { rules, review: { keys, token } }
+}
+
+/** Re-check the exact list displayed by this device before recording consent. Caller holds the sync lock. */
+export function approveKeyReview(ctx: EngineContext, token: string): boolean {
+  const { review } = keyPolicy(ctx)
+  if (!review.keys.length || review.token !== token) return false
+  ctx.state.approveKeys(ctx.paths.profileId, approvalScope(ctx), review.keys)
+  return true
+}
+
 export type SyncInputs = {
+  keyReview: KeyReview
+  held: Record<Domain, JsonObject>
   rules: Rules
   local: LocalState
   remote: Snapshot | null
@@ -98,13 +146,28 @@ export function prepare(ctx: EngineContext): SyncInputs {
 /** Reads an already refreshed storage and the local state under the same sync lock. */
 export function readInputs(ctx: EngineContext): SyncInputs {
   const stored = readStorageSnapshot(ctx.storage.dir)
-  const rules = applyOverlay(loadDefaultRules(), readStorageOverlay(ctx.storage.dir))
+  const { rules, review } = keyPolicy(ctx)
+  const remote = stored?.snapshot ?? null
+  const base = ctx.state.readBase(ctx.paths.profileId)
+  const held: Record<Domain, JsonObject> = { settings: {}, ui: {} }
+  for (const domain of DOMAINS) {
+    for (const snapshot of [remote, base]) {
+      if (!snapshot) continue
+      for (const [key, value] of Object.entries(snapshot[domain])) {
+        if (isPrivateKey(key)) delete snapshot[domain][key]
+        else if (review.keys.includes(domain + '.' + key)) {
+          if (snapshot === remote) held[domain][key] = value
+          delete snapshot[domain][key]
+        }
+      }
+    }
+  }
   return {
     rules,
     local: readLocal(ctx, rules),
-    remote: stored?.snapshot ?? null,
+    keyReview: review, held, remote,
     remoteMeta: stored?.meta ?? null,
-    base: ctx.state.readBase(ctx.paths.profileId),
+    base,
   }
 }
 
@@ -177,7 +240,11 @@ export function execute(ctx: EngineContext, plan: SyncPlan, options: { applyLoca
 
   let published: PublishResult | null = null
   if (plan.remote === null || plan.outgoing.length > 0) {
-    writeStorageSnapshot(ctx.storage.dir, plan.merged, { orcaVersion: installedOrcaVersion(), tool: `orca-settings-sync@${TOOL_VERSION}` })
+    const snapshot = { ...plan.merged,
+      settings: { ...plan.merged.settings, ...plan.held.settings },
+      ui: { ...plan.merged.ui, ...plan.held.ui },
+    }
+    writeStorageSnapshot(ctx.storage.dir, snapshot, { orcaVersion: installedOrcaVersion(), tool: `orca-settings-sync@${TOOL_VERSION}` })
     published = ctx.storage.publish(commitMessage(plan))
   }
 
@@ -368,5 +435,5 @@ export function waitingId(change: PendingChange): string {
 
 /** Rules for commands that run without a sync (e.g. `apply`): defaults plus the stored overlay. */
 export function currentRules(ctx: EngineContext): Rules {
-  return applyOverlay(loadDefaultRules(), readStorageOverlay(ctx.storage.dir))
+  return keyPolicy(ctx).rules
 }

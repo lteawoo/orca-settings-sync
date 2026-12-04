@@ -44,6 +44,8 @@ export const zhTW: Record<MessageKey, string> = {
   noOverwrite: '沒有需要覆寫的變更。',
   compareFull: '比較完整值',
   waitingChanged: '待套用的變更已更新。請檢查新清單。',
+  newKeys: '此裝置上待核准的新設定：{keys}',
+  approveKeys: '允許同步這些設定',
   reviewChanges: '檢視變更',
   reviewChanged: '預覽後資料已變更。請重新檢視後再同步。',
   reviewPanel: '請在側邊欄的 Settings Sync 中檢視變更並確認同步。',
