@@ -110,7 +110,7 @@ When Orca adds settings, `status` lists them as *unclassified*. Adjust the rules
 }
 ```
 
-Account and cookie settings, proxy settings, environment variables, command overrides and plugin consents are always excluded. A storage rule cannot enable them. For other new keys, the panel lists the names for approval on this device. The CLI offers the same review during interactive `sync`. Automatic sync and `--yes` skip unapproved keys. Each profile and storage has its own local approvals, including for custom keys added before upgrading.
+Account and cookie settings, proxy settings, environment variables, command overrides and plugin consents are always excluded. A storage rule cannot enable them. For other new keys, the panel lists the names for approval on this device. The CLI offers the same review during interactive `sync`. Automatic sync and `--yes` skip unapproved keys. Keep the state folder outside sync storage so only this device can grant approval. Each profile and storage has its own local approvals, including for custom keys added before upgrading.
 
 Please also open an issue or PR so the defaults improve for everyone.
 

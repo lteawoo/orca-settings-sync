@@ -205,6 +205,10 @@ test('custom key approval is local to a profile and storage and only covers the 
   assert.equal(approveKeyReview(a, initial.token), false)
   syncOnce(a)
   assert.equal(readStorageSnapshot(storage.path)!.snapshot.settings.custom, undefined)
+  const sharedState = { ...a, state: new ToolState(join(storage.path, 'tool')) }
+  const sharedReview = prepare(sharedState).keyReview
+  assert.throws(() => approveKeyReview(sharedState, sharedReview.token), /outside sync storage/)
+  assert.equal(prepare(sharedState).local.actual.settings.custom, undefined)
   const approval = prepare(a).keyReview
   assert.equal(approveKeyReview(b, approval.token), false)
   assert.ok(approveKeyReview(a, approval.token))

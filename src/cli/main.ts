@@ -280,6 +280,7 @@ function statusUnlocked(ctx: EngineContext): void {
   console.log(t('storage', { storage: ctx.storage.describe() }))
   console.log(t('profile', { profile: ctx.paths.profileId }))
   const plan = merge(prepare(ctx), () => 'local')
+  if (plan.keyReview.keys.length) console.log(t('newKeys', { keys: plan.keyReview.keys.join(', ') }))
   printPlan(plan)
   const pending = summarizePending(ctx, plan.rules)
   printWaiting(pending.waiting)

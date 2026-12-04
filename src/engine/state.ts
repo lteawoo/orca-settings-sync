@@ -1,7 +1,7 @@
-import { existsSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, realpathSync, readdirSync, rmSync } from 'node:fs'
 import { privateBackupDir, protectExistingBackups } from '../orca/backup-access.ts'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { readJsonFile, removeFile, writeJsonFile } from '../core/json.ts'
 import type { Pending, Snapshot } from '../core/snapshot.ts'
 import type { StorageConfig } from '../storage/storage.ts'
@@ -20,6 +20,15 @@ export type ToolConfig = { storage: StorageConfig }
 /** Precedence: explicit --home, then ORCA_SYNC_HOME, then ~/.orca-settings-sync. */
 export function toolHome(explicit?: string): string {
   return explicit ?? process.env.ORCA_SYNC_HOME ?? join(homedir(), '.orca-settings-sync')
+}
+
+/** Resolve existing ancestors too when a first-run approval file does not exist yet. */
+function canonicalPath(path: string): string {
+  const absolute = resolve(path)
+  if (existsSync(absolute)) return realpathSync.native(absolute)
+  const parent = dirname(absolute)
+  if (parent === absolute) throw new Error('Storage path is unavailable: ' + absolute)
+  return join(canonicalPath(parent), basename(absolute))
 }
 
 export class ToolState {
@@ -63,13 +72,22 @@ export class ToolState {
     writeJsonFile(this.configFile, config)
   }
 
-  readKeyApprovals(profileId: string, scope: string): string[] {
-    return readJsonFile<string[]>(join(this.profileDir(profileId), 'approvals', scope + '.json')) ?? []
+  private approvalFile(profileId: string, scope: string, storageDir: string): string | null {
+    const file = join(this.profileDir(profileId), 'approvals', scope + '.json')
+    const path = relative(canonicalPath(storageDir), canonicalPath(file))
+    return isAbsolute(path) || path === '..' || path.startsWith('..' + sep) ? file : null
   }
 
-  approveKeys(profileId: string, scope: string, keys: string[]): void {
-    const approved = new Set([...this.readKeyApprovals(profileId, scope), ...keys])
-    writeJsonFile(join(this.profileDir(profileId), 'approvals', scope + '.json'), [...approved].sort())
+  readKeyApprovals(profileId: string, scope: string, storageDir: string): string[] {
+    const file = this.approvalFile(profileId, scope, storageDir)
+    return file ? readJsonFile<string[]>(file) ?? [] : []
+  }
+
+  approveKeys(profileId: string, scope: string, storageDir: string, keys: string[]): void {
+    const file = this.approvalFile(profileId, scope, storageDir)
+    if (!file) throw new Error('To approve custom keys, choose a local state folder outside sync storage.')
+    const approved = new Set([...(readJsonFile<string[]>(file) ?? []), ...keys])
+    writeJsonFile(file, [...approved].sort())
   }
 
   readBase(profileId: string): Snapshot | null {

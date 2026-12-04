@@ -104,7 +104,7 @@ function keyPolicy(ctx: EngineContext, overlay = readStorageOverlay(ctx.storage.
   const defaults = loadDefaultRules()
   const rules = applyOverlay(defaults, overlay)
   const scope = approvalScope(ctx)
-  const approved = new Set(ctx.state.readKeyApprovals(ctx.paths.profileId, scope))
+  const approved = new Set(ctx.state.readKeyApprovals(ctx.paths.profileId, scope, ctx.storage.dir))
   const keys: string[] = []
   for (const domain of DOMAINS) {
     rules[domain].sync = rules[domain].sync.filter(key => {
@@ -124,7 +124,7 @@ function keyPolicy(ctx: EngineContext, overlay = readStorageOverlay(ctx.storage.
 export function approveKeyReview(ctx: EngineContext, token: string): boolean {
   const { review } = keyPolicy(ctx)
   if (!review.keys.length || review.token !== token) return false
-  ctx.state.approveKeys(ctx.paths.profileId, approvalScope(ctx), review.keys)
+  ctx.state.approveKeys(ctx.paths.profileId, approvalScope(ctx), ctx.storage.dir, review.keys)
   return true
 }
 
@@ -245,15 +245,16 @@ export function execute(ctx: EngineContext, plan: SyncPlan, options: { applyLoca
   if (revisionOf(readStorageSnapshot(ctx.storage.dir), readStorageOverlay(ctx.storage.dir)) !== plan.storageRevision) {
     throw new PushRejectedError('Storage changed since the review. Refresh and try again.')
   }
-  const findings = scanForSecrets({ settings: plan.merged.settings, ui: plan.merged.ui, keybindings: plan.merged.keybindings })
+  const snapshot = {
+    ...plan.merged,
+    settings: { ...plan.merged.settings, ...plan.held.settings },
+    ui: { ...plan.merged.ui, ...plan.held.ui },
+  }
+  const findings = scanForSecrets({ settings: snapshot.settings, ui: snapshot.ui, keybindings: snapshot.keybindings })
   if (findings.length > 0) throw new SecretsFoundError(findings)
 
   let published: PublishResult | null = null
   if (plan.remote === null || plan.outgoing.length > 0) {
-    const snapshot = { ...plan.merged,
-      settings: { ...plan.merged.settings, ...plan.held.settings },
-      ui: { ...plan.merged.ui, ...plan.held.ui },
-    }
     writeStorageSnapshot(ctx.storage.dir, snapshot, { orcaVersion: installedOrcaVersion(), tool: `orca-settings-sync@${TOOL_VERSION}` })
     published = ctx.storage.publish(commitMessage(plan))
   }
