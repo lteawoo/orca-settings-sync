@@ -44,6 +44,8 @@ export const es: Record<MessageKey, string> = {
   noOverwrite: 'No hay cambios que sobrescribir.',
   compareFull: 'Comparar valores completos',
   waitingChanged: 'Los cambios pendientes han cambiado. Revisa la lista actualizada.',
+  newKeys: 'Ajustes nuevos pendientes de aprobación en este dispositivo: {keys}',
+  approveKeys: 'Permitir sincronización',
   reviewChanges: 'Revisar cambios',
   reviewChanged: 'Los datos han cambiado desde la vista previa. Revísalos antes de sincronizar.',
   reviewPanel: 'Abre Settings Sync en la barra lateral para revisar los cambios y confirmar.',

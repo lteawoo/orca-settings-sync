@@ -75,7 +75,7 @@ export function HeroCard({ state, busy }: SectionProps) {
   const hasPluginChanges = Object.values(state.plugins).some(list => list.length > 0)
   const needsReview = state.conflicts.length > 0 || state.waiting.length > 0 ||
     (hasPluginChanges && !state.outgoingCount && !incoming)
-  const calm = !state.lastMessage && !state.review && !state.busy && !state.error && !state.conflicts.length && !state.waiting.length && !state.outgoingCount && !incoming &&
+  const calm = !state.keyReview && !state.lastMessage && !state.review && !state.busy && !state.error && !state.conflicts.length && !state.waiting.length && !state.outgoingCount && !incoming &&
     !hasPluginChanges
 
   return <Box background="card" border radius="md" padding="md" gap="sm">
@@ -96,6 +96,11 @@ export function HeroCard({ state, busy }: SectionProps) {
         {incoming > 0 && <Badge tone="accent">↓ {t('incomingPill', { count: incoming })}</Badge>}
       </Row>}
     </Stack>
+    {state.keyReview && <Stack gap="xs">
+      <Text>{t('newKeys', { keys: state.keyReview.keys.join(', ') })}</Text>
+      <Button size="sm" disabled={busy} onPress={() => request(() => plugin.request('sync.approveKeys',
+        { token: state.keyReview!.token }))}>{t('approveKeys')}</Button>
+    </Stack>}
     <Separator />
     <Row wrap justify="between" align="center" gap="xs">
       {!state.conflicts.length && <Button variant={needsReview || state.review ? 'outline' : 'solid'} tone={needsReview || state.review ? 'neutral' : 'accent'} size="sm" icon="refresh" disabled={busy}

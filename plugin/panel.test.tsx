@@ -402,3 +402,15 @@ test('expanded details keep long paths and keys in one bounded vertical scroll a
     assert.ok(!field.props.truncate)
   }
 })
+
+test('key approval shows the requested names and sends the reviewed token', async t => {
+  const tokens: string[] = []
+  const state = { ...synced, keyReview: { keys: ['settings.customTheme'], token: 'reviewed-list' } }
+  const view = await open(t, state, {
+    'sync.approveKeys': ({ token }) => { tokens.push(token); return synced },
+  })
+  assert.ok(view.find({ type: 'Text', text: 'New settings awaiting approval on this device: settings.customTheme' }))
+  await view.press(button('Allow these settings to sync'))
+  assert.deepEqual(tokens, ['reviewed-list'])
+  assert.equal(view.find(button('Allow these settings to sync')), null)
+})

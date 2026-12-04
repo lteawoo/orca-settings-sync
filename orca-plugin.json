@@ -4,7 +4,7 @@
   "pluginApi": 1,
   "id": "settings-sync",
   "name": "Settings Sync",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Sync Orca settings, keybindings and plugins across machines through a git repo or folder you own. Unofficial. Reads and writes Orca's local profile database and runs git on this machine.",
   "publisher": "lteawoo",
   "author": { "name": "taeu" },

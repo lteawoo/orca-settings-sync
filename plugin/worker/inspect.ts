@@ -3,7 +3,7 @@ import { deepEqual, formatPath, leafChanges, type LeafChange, preview, stableStr
 import { conflictKey, deciderFrom, type Side } from '../../src/core/merge3.ts'
 import { emptyPlugins, oldestSince, readStorageSnapshot, snapshotTree } from '../../src/core/snapshot.ts'
 import {
-  discardPending, execute, MAX_PUBLISH_ATTEMPTS, merge, pendingSummary, prepare, PushRejectedError, readInputs,
+  approveKeyReview, discardPending, execute, MAX_PUBLISH_ATTEMPTS, merge, pendingSummary, prepare, PushRejectedError, readInputs,
   STALE_PENDING_DAYS, summarizePending, waitingId, type EngineContext,
 } from '../../src/engine/engine.ts'
 import { cancelApplyWaiter, runningWaiter, startApplyWaiter } from '../../src/engine/waiter.ts'
@@ -15,6 +15,7 @@ export type Action =
   | { kind: 'restart' | 'discard'; revision?: string }
   | { kind: 'sync' | 'review'; choices?: SyncRunInput }
   | { kind: 'confirm'; choices: SyncRunInput; token: string }
+  | { kind: 'approveKeys'; token: string }
   | { kind: 'auto' }
   | { kind: 'check' | 'applyOnExit' }
   | { kind: 'read'; recordPending?: boolean }
@@ -27,9 +28,13 @@ export function inspect(ctx: EngineContext, state: WorkerState, action: Action, 
   const choices = 'choices' in action ? action.choices : undefined
   const answers = new Map(Object.entries(choices?.decisions ?? {}).filter(([, v]) => v === 'local' || v === 'remote'))
   const prefer: Side | undefined = choices?.prefer === 'local' || choices?.prefer === 'remote' ? choices.prefer : undefined
-  const refresh = ['sync', 'auto', 'review', 'confirm', 'check'].includes(action.kind)
+  const refresh = ['sync', 'auto', 'review', 'confirm', 'check', 'approveKeys'].includes(action.kind)
   for (let attempt = 1; ; attempt++) {
     let inputs = refresh ? prepare(ctx) : readInputs(ctx)
+    if (action.kind === 'approveKeys') {
+      if (approveKeyReview(ctx, action.token)) inputs = readInputs(ctx)
+      else state.failure = { key: 'reviewChanged' }
+    }
     if (action.kind === 'restart' || action.kind === 'discard') {
       const waiting = pendingSummary(inputs.local).waiting
       const reviewed = waiting.map(waitingId).sort()
@@ -105,7 +110,7 @@ export function inspect(ctx: EngineContext, state: WorkerState, action: Action, 
       return !queued || !deepEqual(queued.target, change.after)
     }).length
     const next: WorkerState = {
-      ...state, ...(review && { review }), checkedAt: new Date().toISOString(), remoteUpdatedAt: meta?.updatedAt ?? null,
+      ...state, keyReview: inputs.keyReview.keys.length ? inputs.keyReview : undefined, ...(review && { review }), checkedAt: new Date().toISOString(), remoteUpdatedAt: meta?.updatedAt ?? null,
       remoteOrcaVersion: meta?.orcaVersion ?? null, firstSync: !canExecute && plan.firstSync,
       conflicts: canExecute ? [] : plan.conflicts.map(c => ({
         key: conflictKey(c.path), path: formatPath(c.path), local: preview(c.local, Infinity), remote: preview(c.remote, Infinity),

@@ -44,6 +44,8 @@ export const de: Record<MessageKey, string> = {
   noOverwrite: 'Keine Änderungen zum Überschreiben.',
   compareFull: 'Vollständige Werte vergleichen',
   waitingChanged: 'Die ausstehenden Änderungen haben sich geändert. Prüfe die aktualisierte Liste.',
+  newKeys: 'Neue Einstellungen zur Freigabe auf diesem Gerät: {keys}',
+  approveKeys: 'Synchronisierung erlauben',
   reviewChanges: 'Änderungen prüfen',
   reviewChanged: 'Die Daten haben sich seit der Vorschau geändert. Prüfe sie vor dem Synchronisieren erneut.',
   reviewPanel: 'Öffne Settings Sync in der Seitenleiste, um die Änderungen zu prüfen und zu bestätigen.',

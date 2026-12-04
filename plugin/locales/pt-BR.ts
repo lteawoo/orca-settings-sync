@@ -44,6 +44,8 @@ export const ptBR: Record<MessageKey, string> = {
   noOverwrite: 'Não há alterações para sobrescrever.',
   compareFull: 'Comparar valores completos',
   waitingChanged: 'As alterações pendentes mudaram. Confira a lista atualizada.',
+  newKeys: 'Novas configurações que aguardam aprovação neste dispositivo: {keys}',
+  approveKeys: 'Permitir a sincronização',
   reviewChanges: 'Revisar alterações',
   reviewChanged: 'Os dados mudaram desde a prévia. Revise as alterações antes de sincronizar.',
   reviewPanel: 'Abra Settings Sync na barra lateral para revisar as alterações e confirmar.',

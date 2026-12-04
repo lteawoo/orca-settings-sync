@@ -110,6 +110,8 @@ When Orca adds settings, `status` lists them as *unclassified*. Adjust the rules
 }
 ```
 
+Account and cookie settings, proxy settings, environment variables, command overrides and plugin consents are always excluded. A storage rule cannot enable them. For other new keys, the panel lists the names for approval on this device. The CLI offers the same review during interactive `sync`. Automatic sync and `--yes` skip unapproved keys. Keep the state folder outside sync storage so only this device can grant approval. Each profile and storage has its own local approvals, including for custom keys added before upgrading.
+
 Please also open an issue or PR so the defaults improve for everyone.
 
 ## Safety
@@ -117,7 +119,7 @@ Please also open an issue or PR so the defaults improve for everyone.
 - **Orca-compatible writes.** Changes go into the profile database exactly as Orca writes them (one transaction, revision bump, SHA-256 content hash); Orca validates that hash on read. The tool refuses to write if the database layout is not the one it knows.
 - **Not while Orca holds the profile.** It checks the profile's owner records and lock files, matching process start times so stale records do not block.
 - **Read-back check.** Every apply re-reads what it wrote and checks it as Orca would; on any mismatch the backup is restored automatically and the changes stay queued.
-- **Backups** before each local apply in `<state folder>/backups/<time>/`, newest 10 kept. Orca's own hourly backups remain available via `orca profile state rollback --backup <id>`.
+- **Backups** before each local apply in `<state folder>/backups/<time>/`, newest 10 kept. The tool restricts access to new and existing backups using private directory and file permissions on macOS and Linux, and a user-specific ACL on Windows. If the location cannot enforce those permissions, applying settings stops before the profile is changed. Orca's own hourly backups remain available via `orca profile state rollback --backup <id>`.
 - **Secret scan** before publishing (GitHub/GitLab/OpenAI/Anthropic/Slack/AWS tokens, JWTs, private keys, credential-named fields).
 
 ## Set up by hand on each machine

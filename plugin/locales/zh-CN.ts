@@ -44,6 +44,8 @@ export const zhCN: Record<MessageKey, string> = {
   noOverwrite: '没有需要覆盖的更改。',
   compareFull: '比较完整值',
   waitingChanged: '待应用的更改已更新。请检查新列表。',
+  newKeys: '此设备上待批准的新设置：{keys}',
+  approveKeys: '允许同步这些设置',
   reviewChanges: '查看更改',
   reviewChanged: '预览后数据已更改。请重新查看后再同步。',
   reviewPanel: '请在侧栏的 Settings Sync 中查看更改并确认同步。',

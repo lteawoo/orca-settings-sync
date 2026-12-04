@@ -44,6 +44,8 @@ export const en = {
   noOverwrite: 'No changes to overwrite.',
   compareFull: 'Compare full values',
   waitingChanged: 'Pending changes have changed. Review the updated list and try again.',
+  newKeys: 'New settings awaiting approval on this device: {keys}',
+  approveKeys: 'Allow these settings to sync',
   reviewChanges: 'Review changes',
   reviewChanged: 'The data has changed since the preview. Review them again before syncing.',
   reviewPanel: 'Open Settings Sync in the sidebar to review changes and confirm.',

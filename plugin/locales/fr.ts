@@ -44,6 +44,8 @@ export const fr: Record<MessageKey, string> = {
   noOverwrite: 'Aucune modification à appliquer.',
   compareFull: 'Comparer les valeurs complètes',
   waitingChanged: 'Les modifications en attente ont changé. Vérifiez la liste mise à jour.',
+  newKeys: 'Nouveaux réglages à approuver sur cet appareil : {keys}',
+  approveKeys: 'Autoriser la synchronisation',
   reviewChanges: 'Vérifier les changements',
   reviewChanged: 'Les données ont changé depuis l’aperçu. Vérifiez-les avant de synchroniser.',
   reviewPanel: 'Ouvrez Settings Sync dans la barre latérale pour vérifier et confirmer les modifications.',

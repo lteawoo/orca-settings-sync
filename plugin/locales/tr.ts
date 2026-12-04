@@ -43,6 +43,8 @@ export const tr: Record<MessageKey, string> = {
   noOverwrite: 'Üzerine yazılacak değişiklik yok.',
   compareFull: 'Tam değerleri karşılaştır',
   waitingChanged: 'Bekleyen değişiklikler değişti. Güncellenen listeyi kontrol edin.',
+  newKeys: 'Bu cihazda onay bekleyen yeni ayarlar: {keys}',
+  approveKeys: 'Eşitlemeye izin ver',
   reviewChanges: 'Değişiklikleri incele',
   reviewChanged: 'Önizlemeden sonra veriler değişti. Eşitlemeden önce tekrar inceleyin.',
   reviewPanel: 'Değişiklikleri inceleyip onaylamak için kenar çubuğunda Settings Sync’i açın.',

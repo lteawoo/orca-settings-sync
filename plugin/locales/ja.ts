@@ -44,6 +44,8 @@ export const ja: Record<MessageKey, string> = {
   noOverwrite: '上書きする変更はありません。',
   compareFull: '値をすべて比較',
   waitingChanged: '保留中の変更が更新されました。一覧をもう一度確認してください。',
+  newKeys: 'この端末で承認待ちの新しい設定: {keys}',
+  approveKeys: 'これらの設定の同期を許可',
   reviewChanges: '変更を確認',
   reviewChanged: 'プレビュー後に変更がありました。同期する前にもう一度確認してください。',
   reviewPanel: 'サイドバーの Settings Sync で変更を確認して同期してください。',

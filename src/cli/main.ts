@@ -8,7 +8,9 @@ import { conflictKey, deciderFrom, type ConflictDecider, type Side } from '../co
 import { DOMAINS } from '../core/rules.ts'
 import { oldestSince, readStorageSnapshot, type PendingChange } from '../core/snapshot.ts'
 import {
+  approveKeyReview,
   applyPending,
+  readInputs,
   ApplyVerificationError,
   currentRules,
   discardPending,
@@ -221,7 +223,14 @@ async function cmdSync(ctx: EngineContext, flags: Flags): Promise<void> {
 
 /** One merge-and-publish round. Returns false when the remote moved and the caller should retry. */
 async function syncAttempt(ctx: EngineContext, flags: Flags, attempt: number): Promise<boolean> {
-  const inputs = prepare(ctx)
+  let inputs = prepare(ctx)
+  if (inputs.keyReview.keys.length) {
+    console.log(t('newKeys', { keys: inputs.keyReview.keys.join(', ') }))
+    if (!flags.dryRun && !flags.yes && interactive() && await confirm(t('approveKeys'), { yes: false })) {
+      if (!approveKeyReview(ctx, inputs.keyReview.token)) throw new Error(t('keysChanged'))
+      inputs = readInputs(ctx)
+    }
+  }
   const draft = merge(inputs, () => 'local')
   const decide = await resolveConflicts(draft, flags)
   if (!decide) {
@@ -271,6 +280,7 @@ function statusUnlocked(ctx: EngineContext): void {
   console.log(t('storage', { storage: ctx.storage.describe() }))
   console.log(t('profile', { profile: ctx.paths.profileId }))
   const plan = merge(prepare(ctx), () => 'local')
+  if (plan.keyReview.keys.length) console.log(t('newKeys', { keys: plan.keyReview.keys.join(', ') }))
   printPlan(plan)
   const pending = summarizePending(ctx, plan.rules)
   printWaiting(pending.waiting)
