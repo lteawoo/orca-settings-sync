@@ -5,7 +5,7 @@ import { execute, overwritePlan, prepare, type EngineContext } from '../../src/e
 import { cancelApplyWaiter, startApplyWaiter } from '../../src/engine/waiter.ts'
 import { m, type SupportedLocale } from '../messages.ts'
 import type { OverwritePreview, StorageTarget } from '../protocol.ts'
-import { WorkerError } from './state.ts'
+import { boundOverwritePreview, MAX_REVIEW_VALUE_CHARS, WorkerError } from './state.ts'
 
 type OverwriteOptions = {
   locale: SupportedLocale
@@ -34,8 +34,8 @@ export function reviewOverwrite(
     return true
   })
   const changes = applicable.map(c => ({
-    path: formatPath(c.path), before: c.before === undefined ? '—' : preview(c.before, Infinity),
-    after: c.after === undefined ? m('removedValue', {}, locale) : preview(c.after, Infinity),
+    path: formatPath(c.path), before: c.before === undefined ? '—' : preview(c.before, MAX_REVIEW_VALUE_CHARS),
+    after: c.after === undefined ? m('removedValue', {}, locale) : preview(c.after, MAX_REVIEW_VALUE_CHARS),
   }))
   const cancelled = inputs.local.outstanding.filter(c =>
     !deepEqual(getAt(plan.merged, c.path), c.target)).map(c => formatPath(c.path))
@@ -45,5 +45,5 @@ export function reviewOverwrite(
     if (!apply.waiting.length) cancelApplyWaiter(ctx)
     else if (applyOnExit) startApplyWaiter(ctx, { relaunch: false })
   }
-  return { source, token, changes, cancelled, unsupported: [...unsupported] }
+  return boundOverwritePreview({ source, token, changes, cancelled, unsupported: [...unsupported] })
 }

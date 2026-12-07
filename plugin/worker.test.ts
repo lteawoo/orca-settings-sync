@@ -714,7 +714,7 @@ test('unprotectable existing backups do not break sync.getState or sync.check', 
 })
 
 test('large keybindings and settings stay below the 256 KiB worker payload limit without truncating synced data', async t => {
-  const { root, paths, target, view } = await fixture(t)
+  const { paths, target, view } = await fixture(t)
   const localBindings = { bindings: Array.from({ length: 4500 }, (_, i) => ({ key: `ctrl+shift+${i}`, command: `local.cmd.${'x'.repeat(40)}.${i}` })) }
   const remoteBindings = { bindings: Array.from({ length: 4500 }, (_, i) => ({ key: `ctrl+alt+${i}`, command: `remote.cmd.${'y'.repeat(40)}.${i}` })) }
   writeJsonFile(paths.keybindingsFile, localBindings)
@@ -754,5 +754,42 @@ test('large keybindings and settings stay below the 256 KiB worker payload limit
   for (const post of view.posts) {
     assert.ok(Buffer.byteLength(JSON.stringify(post.payload), 'utf8') < 256 * 1024, `posted ${post.event} must stay below 256 KiB`)
   }
-  assert.ok(root)
+})
+
+test('many moderate changes stay below the 256 KiB payload limit across review, conflicts, and overwrite', async t => {
+  const { paths, target, view } = await fixture(t)
+  const keys = Array.from({ length: 90 }, (_, i) => `bulkSetting${i}`)
+  editSettings(paths, s => {
+    for (const key of keys) s[key] = 'a'.repeat(3500)
+  })
+  await view.request('sync.init', target)
+  writeJsonFile(join(target.path, 'allowlist.json'), { settings: { sync: keys } })
+  const initial = await view.request('sync.check')
+  assert.ok(initial.keyReview)
+  await view.request('sync.approveKeys', { token: initial.keyReview.token })
+
+  const reviewRes = await view.request('sync.review')
+  assert.ok(reviewRes.review)
+  assert.ok(Buffer.byteLength(JSON.stringify(reviewRes), 'utf8') < 256 * 1024)
+  await view.request('sync.confirm', { token: reviewRes.review.token, decisions: {} })
+  assert.equal(readStorageSnapshot(target.path)?.snapshot.settings.bulkSetting0, 'a'.repeat(3500))
+
+  const stored = readStorageSnapshot(target.path)!
+  for (const key of keys) stored.snapshot.settings[key] = 'r'.repeat(3500)
+  writeStorageSnapshot(target.path, stored.snapshot, stored.meta)
+  editSettings(paths, s => {
+    for (const key of keys) s[key] = 'l'.repeat(3500)
+  })
+
+  const conflictRes = await view.request('sync.check')
+  assert.equal(conflictRes.conflicts.length, keys.length)
+  assert.ok(Buffer.byteLength(JSON.stringify(conflictRes), 'utf8') < 256 * 1024)
+
+  const overwriteRes = await view.request('sync.previewOverwrite', { source: 'local' })
+  assert.ok(overwriteRes.changes.length > 0)
+  assert.ok(Buffer.byteLength(JSON.stringify(overwriteRes), 'utf8') < 256 * 1024)
+
+  for (const post of view.posts) {
+    assert.ok(Buffer.byteLength(JSON.stringify(post.payload), 'utf8') < 256 * 1024, `posted ${post.event} must stay below 256 KiB`)
+  }
 })

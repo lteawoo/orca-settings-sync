@@ -16,7 +16,7 @@ import { inspect, type Action } from './worker/inspect.ts'
 import { reviewOverwrite } from './worker/overwrite.ts'
 import { performPlugin } from './worker/plugins.ts'
 import {
-  configuredContext, configuredState, emptyState, failureMessage, formatMessage, indicator, normalize, settingsHome,
+  boundStatusPayload, configuredContext, configuredState, emptyState, failureMessage, formatMessage, indicator, normalize, settingsHome,
   WorkerError, type WorkerState,
 } from './worker/state.ts'
 
@@ -49,11 +49,11 @@ export default function activate(orca: OrcaWorkerApi): void {
   function payload(state: WorkerState): SyncStatusPayload {
     const { notice, failure, ...fields } = state
     const active = locale()
-    return jsonSafe({
+    return boundStatusPayload(jsonSafe({
       ...fields, locale: active,
       ...(notice && { lastMessage: formatMessage(notice, active) }),
       ...(failure && { error: formatMessage(failure, active) }),
-    })
+    }))
   }
 
   async function display(state: WorkerState) {

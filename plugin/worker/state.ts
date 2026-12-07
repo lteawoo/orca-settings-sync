@@ -6,7 +6,84 @@ import { toolHome, type ToolState } from '../../src/engine/state.ts'
 import { resolveOrcaPaths } from '../../src/orca/paths.ts'
 import { createStorage } from '../../src/storage/storage.ts'
 import { m, type MessageKey, type SupportedLocale } from '../messages.ts'
-import { storageError, type StorageTarget, type SyncStatusPayload } from '../protocol.ts'
+import { storageError, type ChangeItem, type OverwritePreview, type StorageTarget, type SyncStatusPayload } from '../protocol.ts'
+
+export const MAX_REVIEW_VALUE_CHARS = 4000
+export const MAX_CONFLICT_VALUE_CHARS = 8000
+export const MAX_PAYLOAD_BYTES = 200 * 1024
+
+function trimText(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text
+}
+
+function payloadBytes(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value), 'utf8')
+}
+
+function trimChanges(items: ChangeItem[], max: number): ChangeItem[] {
+  return items.map(item => ({ ...item, before: trimText(item.before, max), after: trimText(item.after, max) }))
+}
+
+function capChangeList(items: ChangeItem[], limit: number): ChangeItem[] {
+  if (items.length <= limit) return items
+  const kept = Math.max(0, limit - 1)
+  return [...items.slice(0, kept), { path: `… (+${items.length - kept})`, before: '—', after: '—' }]
+}
+
+export function boundStatusPayload(status: SyncStatusPayload): SyncStatusPayload {
+  if (payloadBytes(status) <= MAX_PAYLOAD_BYTES) return status
+  let next = status
+  for (const max of [2048, 512, 128, 40, 16, 1]) {
+    next = {
+      ...next,
+      conflicts: next.conflicts.map(c => ({ ...c, local: trimText(c.local, max), remote: trimText(c.remote, max) })),
+      waiting: trimChanges(next.waiting, max),
+      ...(next.review && {
+        review: {
+          ...next.review,
+          outgoing: trimChanges(next.review.outgoing, max),
+          incoming: trimChanges(next.review.incoming, max),
+        },
+      }),
+    }
+    if (payloadBytes(next) <= MAX_PAYLOAD_BYTES) return next
+  }
+  let limit = Math.max(
+    next.waiting.length,
+    next.review?.outgoing.length ?? 0,
+    next.review?.incoming.length ?? 0,
+  )
+  while (payloadBytes(next) > MAX_PAYLOAD_BYTES && limit > 1) {
+    limit = Math.max(1, Math.floor(limit / 2))
+    next = {
+      ...next,
+      waiting: capChangeList(next.waiting, limit),
+      ...(next.review && {
+        review: {
+          ...next.review,
+          outgoing: capChangeList(next.review.outgoing, limit),
+          incoming: capChangeList(next.review.incoming, limit),
+        },
+      }),
+    }
+  }
+  return next
+}
+
+export function boundOverwritePreview(previewData: OverwritePreview): OverwritePreview {
+  if (payloadBytes(previewData) <= MAX_PAYLOAD_BYTES) return previewData
+  let next = previewData
+  for (const max of [2048, 512, 128, 40, 16, 1]) {
+    next = { ...next, changes: trimChanges(next.changes, max) }
+    if (payloadBytes(next) <= MAX_PAYLOAD_BYTES) return next
+  }
+  let limit = next.changes.length
+  while (payloadBytes(next) > MAX_PAYLOAD_BYTES && limit > 1) {
+    limit = Math.max(1, Math.floor(limit / 2))
+    next = { ...next, changes: capChangeList(next.changes, limit) }
+  }
+  return next
+}
 
 type Message = { key: MessageKey; params?: Record<string, string | number> }
 export type WorkerState = Omit<SyncStatusPayload, 'locale' | 'lastMessage' | 'error'> & {
