@@ -1,0 +1,27 @@
+name: Feature request or new setting key
+description: Suggest a change or classify a new Orca setting key in rules/default.json
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Accounts, tokens, cookies, proxy URLs, environment variables, command overrides, and plugin consents are excluded from sync by design.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to do, or which unclassified Orca setting keys appeared?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the change you want.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Orca version, OS, or links to related issues.

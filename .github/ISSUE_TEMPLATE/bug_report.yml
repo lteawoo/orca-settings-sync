@@ -1,0 +1,69 @@
+name: Bug report
+description: Report a crash, sync error, or unexpected behavior in the plugin or CLI
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please remove private repository URLs, tokens, or personal paths before posting logs.
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where did this happen?
+      options:
+        - Orca plugin
+        - CLI (orca-sync)
+        - Both
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Orca version, Settings Sync version, and Node.js version (for CLI).
+      placeholder: "Orca 1.4.292, Settings Sync 0.1.6, Node 24.x"
+    validations:
+      required: true
+  - type: dropdown
+    id: storage
+    attributes:
+      label: Storage type
+      options:
+        - Git repository
+        - Shared folder
+        - Not configured yet
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe what went wrong and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Connect a Git repository in Settings Sync
+        2. Run Review changes
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error message or logs
+      description: Paste relevant output from `orca plugin logs` or the CLI.
+      render: text
