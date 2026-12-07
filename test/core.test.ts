@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { writeTextFile } from '../src/core/json.ts'
 import { merge3 } from '../src/core/merge3.ts'
 import { applyOverlay, applyPortable, extractPortable, loadDefaultRules, unclassifiedKeys, type Rules } from '../src/core/rules.ts'
 import { scanForSecrets } from '../src/core/secrets.ts'
@@ -162,4 +166,17 @@ test('lock: a second holder is refused while the first is alive; a dead owner is
   writeFileSync(file, JSON.stringify({ pid: 2 ** 22 + 12345, at: Date.now() }))
   const release = acquireLock(file)
   release()
+})
+
+test('writeTextFile: uses a unique temp file and leaves no temp files behind', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'orca-sync-json-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'state.json')
+  // Block the legacy fixed `${file}.tmp` path to ensure a unique temp path is used.
+  mkdirSync(`${file}.tmp`)
+
+  assert.equal(writeTextFile(file, '{"a":1}\n'), true)
+  assert.equal(readFileSync(file, 'utf8'), '{"a":1}\n')
+  assert.equal(writeTextFile(file, '{"a":1}\n'), false)
+  assert.deepEqual(readdirSync(dir).sort(), ['state.json', 'state.json.tmp'])
 })
