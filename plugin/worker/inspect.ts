@@ -109,8 +109,11 @@ export function inspect(ctx: EngineContext, state: WorkerState, action: Action, 
       const queued = outstanding.get(conflictKey(change.path))
       return !queued || !deepEqual(queued.target, change.after)
     }).length
+    const baseState: WorkerState = { ...state }
+    delete baseState.keyReview
+    delete baseState.review
     const next: WorkerState = {
-      ...state, keyReview: inputs.keyReview.keys.length ? inputs.keyReview : undefined, ...(review && { review }), checkedAt: new Date().toISOString(), remoteUpdatedAt: meta?.updatedAt ?? null,
+      ...baseState, ...(inputs.keyReview.keys.length > 0 && { keyReview: inputs.keyReview }), ...(review && { review }), checkedAt: new Date().toISOString(), remoteUpdatedAt: meta?.updatedAt ?? null,
       remoteOrcaVersion: meta?.orcaVersion ?? null, firstSync: !canExecute && plan.firstSync,
       conflicts: canExecute ? [] : plan.conflicts.map(c => ({
         key: conflictKey(c.path), path: formatPath(c.path), local: preview(c.local, Infinity), remote: preview(c.remote, Infinity),

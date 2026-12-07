@@ -1,5 +1,6 @@
 import { accessSync, constants, existsSync } from 'node:fs'
-import type { OrcaWorkerApi } from 'orca/worker'
+import type { OrcaWorkerApi, PanelRequestContext } from 'orca/worker'
+import type { PluginRequestInput, PluginRequestOutput, PluginRequests } from 'orca'
 import { deepEqual } from '../src/core/json.ts'
 import type { Side } from '../src/core/merge3.ts'
 import { PushRejectedError } from '../src/engine/engine.ts'
@@ -39,14 +40,18 @@ export default function activate(orca: OrcaWorkerApi): void {
     return configuredLocale(language, panelLocale ?? systemLocale)
   }
 
+  function jsonSafe<T>(value: T): T {
+    return (value === undefined ? null : JSON.parse(JSON.stringify(value))) as T
+  }
+
   function payload(state: WorkerState): SyncStatusPayload {
     const { notice, failure, ...fields } = state
     const active = locale()
-    return {
+    return jsonSafe({
       ...fields, locale: active,
       ...(notice && { lastMessage: formatMessage(notice, active) }),
       ...(failure && { error: formatMessage(failure, active) }),
-    }
+    })
   }
 
   async function display(state: WorkerState) {
@@ -197,27 +202,37 @@ export default function activate(orca: OrcaWorkerApi): void {
     return [state.lastMessage, indicator(state).tooltip].filter(Boolean).join('\n')
   }
 
+  function handle<K extends keyof PluginRequests>(
+    name: K,
+    handler: (
+      input: PluginRequestInput<K>,
+      context: PanelRequestContext,
+    ) => PluginRequestOutput<K> | Promise<PluginRequestOutput<K>>,
+  ) {
+    return orca.panels.handle(name, async (input, context) => jsonSafe(await handler(input, context)))
+  }
+
   const subscriptions = [
-    orca.panels.handle('sync.getState', input => getState(input?.locale)),
-    orca.panels.handle('sync.setLocale', input => getState(input?.locale)),
-    orca.panels.handle('sync.pluginAction', input => enqueue(() => performPlugin(
+    handle('sync.getState', input => getState(input?.locale)),
+    handle('sync.setLocale', input => getState(input?.locale)),
+    handle('sync.pluginAction', input => enqueue(() => performPlugin(
       cached ?? emptyState(toolHome()), input?.action, input?.approveFingerprint,
       { initialLanguage, isDisposed: () => disposed, readStateFolder: () => orca.settings.get('stateFolder'), display, locale, log },
     ))),
-    orca.panels.handle('sync.previewOverwrite', input => enqueue(() => overwrite(input.source))),
-    orca.panels.handle('sync.confirmOverwrite', input => enqueue(async () => {
+    handle('sync.previewOverwrite', input => enqueue(() => overwrite(input.source))),
+    handle('sync.confirmOverwrite', input => enqueue(async () => {
       await overwrite(input.source, { token: input.token })
       return perform({ kind: 'read' })
     })),
-    orca.panels.handle('sync.check', () => run({ kind: 'check' })),
-    orca.panels.handle('sync.approveKeys', input => run({ kind: 'approveKeys', token: input.token })),
-    orca.panels.handle('sync.review', choices => run({ kind: 'review', choices })),
-    orca.panels.handle('sync.confirm', input => run({ kind: 'confirm', token: input.token, choices: { decisions: input.decisions } })),
-    orca.panels.handle('sync.cancelReview', () => run({ kind: 'read' })),
-    orca.panels.handle('sync.run', choices => run({ kind: 'sync', choices })),
-    orca.panels.handle('sync.init', target => run({ kind: 'init', target })),
-    orca.panels.handle('sync.restartToApply', input => run({ kind: 'restart', revision: input?.revision })),
-    orca.panels.handle('sync.discardPending', input => run({ kind: 'discard', revision: input?.revision })),
+    handle('sync.check', () => run({ kind: 'check' })),
+    handle('sync.approveKeys', input => run({ kind: 'approveKeys', token: input.token })),
+    handle('sync.review', choices => run({ kind: 'review', choices })),
+    handle('sync.confirm', input => run({ kind: 'confirm', token: input.token, choices: { decisions: input.decisions } })),
+    handle('sync.cancelReview', () => run({ kind: 'read' })),
+    handle('sync.run', choices => run({ kind: 'sync', choices })),
+    handle('sync.init', target => run({ kind: 'init', target })),
+    handle('sync.restartToApply', input => run({ kind: 'restart', revision: input?.revision })),
+    handle('sync.discardPending', input => run({ kind: 'discard', revision: input?.revision })),
     orca.commands.register('sync.now', async () => {
       const state = await run({ kind: 'review' })
       return state.configured && !state.error ? m('reviewPanel', {}, state.locale) : indicator(state).tooltip

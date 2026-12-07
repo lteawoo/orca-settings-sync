@@ -24,6 +24,27 @@ import * as worker from './worker.ts'
 const osLocale = Intl.DateTimeFormat().resolvedOptions().locale
 const remoteTargetVariables = ['ORCA_ENVIRONMENT', 'ORCA_PAIRING_CODE', 'ORCA_REMOTE_PAIRING']
 
+function assertStrictJson(value: unknown, path = '$'): void {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return
+  if (typeof value === 'number') {
+    assert.ok(Number.isFinite(value), `${path}: non-finite number`)
+    return
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => assertStrictJson(item, `${path}[${index}]`))
+    return
+  }
+  if (typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value)
+    assert.ok(proto === Object.prototype || proto === null, `${path}: non-plain object`)
+    for (const [key, entry] of Object.entries(value)) {
+      assertStrictJson(entry, `${path}.${key}`)
+    }
+    return
+  }
+  assert.fail(`${path}: non-JSON value (${typeof value})`)
+}
+
 async function fixture(t: TestContext, applyOnExit = false) {
   const root = tempDir('worker')
   const paths = fakeProfile(root, baseSettings())
@@ -41,14 +62,27 @@ async function fixture(t: TestContext, applyOnExit = false) {
   setOrcaRunning(paths, true)
   const host = mockHost({ settings: { autoSync: false, applyOnExit, language: 'auto' } })
   let api!: OrcaWorkerApi
-  const view = await mountWorker({
+  const rawView = await mountWorker({
     default(orca) { api = orca; worker.default(orca) },
     deactivate: worker.deactivate,
   }, { host })
+  const view = new Proxy(rawView, {
+    get(target, prop, receiver) {
+      if (prop === 'request') {
+        return (async (...args: Parameters<typeof rawView.request>) => {
+          const result = await rawView.request(...args)
+          assertStrictJson(result, `request:${String(args[0])}`)
+          return result
+        }) as typeof rawView.request
+      }
+      const value = Reflect.get(target, prop, receiver)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
   const store = new ToolState(home)
   const ctx = { paths, state: store, storage: createStorage(target, store.gitDir) }
   t.after(async () => {
-    await view.deactivate()
+    await rawView.deactivate()
     const waiter = runningWaiter(ctx)
     if (waiter) process.kill(waiter.pid)
     homeMock.mock.restore()
@@ -58,7 +92,8 @@ async function fixture(t: TestContext, applyOnExit = false) {
       else process.env[key] = prior[key]
     }
     rmSync(root, { recursive: true, force: true })
-    assert.deepEqual(view.refusals, [])
+    assert.deepEqual(rawView.refusals, [])
+    for (const post of rawView.posts) assertStrictJson(post.payload, `post:${post.event}`)
   })
   return { root, paths, target, host, view, store, ctx, api }
 }
@@ -645,9 +680,21 @@ test('the panel approves exactly the custom settings it displayed on this device
   const stale = await view.request('sync.approveKeys', { token: status.keyReview!.token })
   assert.ok(stale.error)
   const approved = await view.request('sync.approveKeys', { token: stale.keyReview!.token })
-  assert.equal(approved.keyReview, undefined)
+  assert.equal(Object.hasOwn(approved, 'keyReview'), false)
+  const reloaded = await view.request('sync.getState')
+  assert.equal(Object.hasOwn(reloaded, 'keyReview'), false)
   const review = (await view.request('sync.review')).review!
   assert.ok(review.outgoing.some(c => c.path === 'settings.customTheme'))
   await view.request('sync.confirm', { token: review.token, decisions: {} })
   assert.equal(readStorageSnapshot(target.path)!.snapshot.settings.customTheme, 'blue')
+})
+
+test('configured responses omit empty keyReview and stay strict JSON without an allowlist overlay', async t => {
+  const { target, view } = await fixture(t)
+  const initialized = await view.request('sync.init', target)
+  assert.equal(Object.hasOwn(initialized, 'keyReview'), false)
+  const state = await view.request('sync.getState')
+  assert.equal(Object.hasOwn(state, 'keyReview'), false)
+  const checked = await view.request('sync.check')
+  assert.equal(Object.hasOwn(checked, 'keyReview'), false)
 })
