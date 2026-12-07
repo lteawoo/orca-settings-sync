@@ -48,6 +48,9 @@ class FolderStorage implements Storage {
 
 type GitRun = { ok: boolean; stdout: string; stderr: string }
 
+const DEFAULT_COMMIT_NAME = 'orca-settings-sync'
+const DEFAULT_COMMIT_EMAIL = 'orca-settings-sync@local'
+
 class GitStorage implements Storage {
   readonly dir: string
   private readonly url: string
@@ -118,10 +121,22 @@ class GitStorage implements Storage {
     }
   }
 
+  private hasConfig(key: string): boolean {
+    const res = this.git(['config', '--get', key])
+    return res.ok && res.stdout.length > 0
+  }
+
+  private commitIdentityArgs(): string[] {
+    const args: string[] = []
+    if (!this.hasConfig('user.name')) args.push('-c', `user.name=${DEFAULT_COMMIT_NAME}`)
+    if (!this.hasConfig('user.email')) args.push('-c', `user.email=${DEFAULT_COMMIT_EMAIL}`)
+    return args
+  }
+
   publish(message: string): PublishResult {
     this.must(['add', '--all'])
     if (this.git(['diff', '--cached', '--quiet']).ok) return 'unchanged'
-    this.must(['commit', '--quiet', '-m', message])
+    this.must([...this.commitIdentityArgs(), 'commit', '--quiet', '-m', message])
     const push = this.git(['push', '--quiet', 'origin', `HEAD:refs/heads/${this.branch}`])
     if (push.ok) return 'pushed'
     if (/non-fast-forward|fetch first|rejected/i.test(push.stderr)) {
