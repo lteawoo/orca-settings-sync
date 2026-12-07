@@ -253,7 +253,7 @@ test('switching Git storage to an empty remote starts with an empty snapshot and
   assert.equal(execFileSync('git', ['rev-list', '--count', 'main'], { cwd: second, encoding: 'utf8' }).trim(), '1')
 })
 
-test('git storage: falls back to a default commit identity only when user.name or user.email is unset', (t) => {
+test('git storage: falls back to a default commit identity only when user.name or user.email is unset', async (t) => {
   const root = tempDir('git-identity')
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const envKeys = [
@@ -308,6 +308,15 @@ test('git storage: falls back to a default commit identity only when user.name o
   assert.equal(syncOnce(m3).result.published, 'pushed')
   const customAuthor = execFileSync('git', ['log', '-1', '--format=%an <%ae>', 'main'], { cwd: remote3, encoding: 'utf8' }).trim()
   assert.equal(customAuthor, 'Alice Example <alice@example.com>')
+
+  process.env.GIT_CONFIG_GLOBAL = emptyConfig
+  const remote4 = join(root, 'remote-async-fallback.git')
+  execFileSync('git', ['init', '--quiet', '--bare', remote4])
+  const m4 = machine(join(root, 'm4'), baseSettings(), { type: 'git', url: remote4, branch: 'main' })
+  const plan4 = merge(await prepareAsync(m4), () => 'local')
+  assert.equal((await executeAsync(m4, plan4, { applyLocal: true })).published, 'pushed')
+  const asyncAuthor = execFileSync('git', ['log', '-1', '--format=%an <%ae>', 'main'], { cwd: remote4, encoding: 'utf8' }).trim()
+  assert.equal(asyncAuthor, 'orca-settings-sync <orca-settings-sync@local>')
 })
 
 test('custom key approval is local to a profile and storage and only covers the reviewed list', t => {
