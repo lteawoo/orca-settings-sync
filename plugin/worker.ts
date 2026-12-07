@@ -7,6 +7,7 @@ import { PushRejectedError } from '../src/engine/engine.ts'
 import { acquireLock, withLock } from '../src/engine/lock.ts'
 import { toolHome, ToolState } from '../src/engine/state.ts'
 import { cancelApplyWaiter } from '../src/engine/waiter.ts'
+import { protectExistingBackupsAsync } from '../src/orca/backup-access.ts'
 import { resolveOrcaPaths } from '../src/orca/paths.ts'
 import { createStorage } from '../src/storage/storage.ts'
 import { configuredLocale, m, type SupportedLocale } from './messages.ts'
@@ -24,6 +25,7 @@ let stop: (() => void) | undefined
 export default function activate(orca: OrcaWorkerApi): void {
   deactivate()
   let disposed = false
+  const abort = new AbortController()
   let timer: ReturnType<typeof setInterval> | undefined
   let startup: ReturnType<typeof setTimeout> | undefined
   let generation = 0
@@ -73,7 +75,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (cached && previous !== locale()) await display(cached)
   }
 
+  function protectBackupsInBackground(stateFolder: unknown) {
+    if (disposed) return
+    const store = new ToolState(settingsHome(stateFolder))
+    void protectExistingBackupsAsync(store.backupsRoot, abort.signal).catch(log)
+  }
+
   const initialLanguage = loadLanguage().catch(log)
+  void orca.settings.get('stateFolder').then(protectBackupsInBackground).catch(log)
 
   async function perform(action: Action) {
     const previous = cached
@@ -247,6 +256,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         return
       }
       void schedule().catch(log)
+      if (key === 'stateFolder') void orca.settings.get('stateFolder').then(protectBackupsInBackground).catch(log)
       if (key === 'stateFolder' || key === 'applyOnExit') {
         // A check already in progress may have read the previous settings.
         const next: Action = { kind: key === 'applyOnExit' ? 'applyOnExit' : 'check' }
@@ -256,6 +266,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   ]
   stop = () => {
     disposed = true
+    abort.abort()
     clearTimeout(startup)
     clearInterval(timer)
     for (const sub of subscriptions) sub.dispose()

@@ -9,6 +9,7 @@ import { approveKeyReview, applyPending, overwritePlan, discardPending, execute,
 import { createStorage } from '../src/storage/storage.ts'
 import { readStorageSnapshot, writeStorageSnapshot } from '../src/core/snapshot.ts'
 import { backupKeybindings } from '../src/orca/keybindings.ts'
+import { protectExistingBackupsAsync } from '../src/orca/backup-access.ts'
 import { ToolState } from '../src/engine/state.ts'
 import { backupDatabase, restoreDatabase, verifyDocuments, writeDocuments } from '../src/orca/profile-db.ts'
 import { baseSettings, editSettings, machine, setOrcaRunning, settingsOf, syncOnce, tempDir } from './helpers.ts'
@@ -298,7 +299,7 @@ test('existing and new backups are private, and the owner can restore the databa
   }
 })
 
-test('unprotectable existing backups do not block read-only inspection, while applyPending still aborts before touching the profile', t => {
+test('unprotectable existing backups do not block read-only inspection, while applyPending still aborts before touching the profile', async t => {
   const root = tempDir('backup-readonly')
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const storage = { type: 'folder' as const, path: join(root, 'storage') }
@@ -323,6 +324,7 @@ test('unprotectable existing backups do not block read-only inspection, while ap
   assert.equal(summary.waiting.length, 1)
 
   assert.throws(() => applyPending(freshCtx), /Unsafe backup directory/)
+  await assert.rejects(() => protectExistingBackupsAsync(b.state.backupsRoot), /Unsafe backup directory/)
   assert.equal(settingsOf(b.paths).theme, 'dark', 'profile must remain untouched when backup protection fails')
   assert.equal(freshState.readPending(b.paths.profileId)?.changes.length, 1)
 })
