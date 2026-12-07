@@ -890,6 +890,27 @@ process.exit(res.status ?? 1)
   assert.equal(finished.busy, false)
   assert.equal(finished.error, undefined)
 
+  // Overwrite preview with slow Git must also report busy: true immediately on sync.getState.
+  rmSync(startedFile, { force: true })
+  rmSync(releaseFile, { force: true })
+  let overwriteDone = false
+  const overwritePromise = view.request('sync.previewOverwrite', { source: 'local' }).then(res => {
+    overwriteDone = true
+    return res
+  })
+  const overwriteDeadline = Date.now() + 5000
+  while (!existsSync(startedFile) && !overwriteDone && Date.now() < overwriteDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(existsSync(startedFile), true)
+  assert.equal(overwriteDone, false)
+  const duringOverwrite = await view.request('sync.getState')
+  assert.equal(duringOverwrite.busy, true)
+  assert.equal(overwriteDone, false)
+  writeFileSync(releaseFile, '1')
+  await overwritePromise
+  assert.equal((await view.request('sync.getState')).busy, false)
+
   // Deactivating while a slow Git fetch is in flight cancels Git and releases the sync lock.
   rmSync(startedFile, { force: true })
   rmSync(releaseFile, { force: true })

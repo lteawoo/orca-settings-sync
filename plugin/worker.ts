@@ -88,7 +88,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   async function perform(action: Action) {
     const previous = cached
     if (action.kind === 'auto' && previous?.review) return payload(previous)
-    let state = previous ?? emptyState(toolHome())
+    let state = { ...(previous ?? emptyState(toolHome())), busy: false }
     try {
       await initialLanguage
       await display({ ...state, busy: true })
@@ -146,9 +146,13 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   async function overwrite(source: Side, confirmation?: { token: string }): Promise<OverwritePreview> {
     await initialLanguage
-    const settings = await orca.settings.get()
-    const store = new ToolState(settingsHome(settings.stateFolder))
+    const previous = cached
+    const state = { ...(previous ?? emptyState(toolHome())), busy: false }
+    await display({ ...state, busy: true })
+    let failed = false
     try {
+      const settings = await orca.settings.get()
+      const store = new ToolState(settingsHome(settings.stateFolder))
       if (disposed || !['local', 'remote'].includes(source)) throw new WorkerError('overwriteStale')
       return await withLock(store.lockFile, async () => {
         const context = configuredContext(store)
@@ -159,8 +163,11 @@ export default function activate(orca: OrcaWorkerApi): void {
         })
       })
     } catch (error) {
+      failed = true
       const failure = failureMessage(error instanceof PushRejectedError ? new WorkerError('overwriteStale') : error)
       throw new Error(formatMessage(failure, locale()))
+    } finally {
+      if (!disposed && (!confirmation || failed)) await display(previous ?? state)
     }
   }
 
