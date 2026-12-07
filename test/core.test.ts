@@ -175,11 +175,12 @@ test('lock: releasing a replaced lock keeps the new owner and fresh unreadable l
   const file = join(dir, 'sync.lock')
 
   const releaseOld = acquireLock(file)
-  const replacement = JSON.stringify({ pid: process.ppid, at: Date.now(), token: 'other-owner' })
-  writeFileSync(file, replacement)
+  assert.deepEqual(readdirSync(dir), ['sync.lock'])
+  const releaseNew = acquireLock(file, 0)
   releaseOld()
   assert.equal(existsSync(file), true, 'old release must not delete a lock now owned by another holder')
-  assert.equal(readFileSync(file, 'utf8'), replacement)
+  releaseNew()
+  assert.equal(existsSync(file), false)
 
   // A just-created empty lock (mid-write by another process) must not be treated as stale and deleted.
   writeFileSync(file, '')
@@ -190,8 +191,9 @@ test('lock: releasing a replaced lock keeps the new owner and fresh unreadable l
   const past = new Date(Date.now() - 10_000)
   utimesSync(file, past, past)
   const release = acquireLock(file)
+  assert.deepEqual(readdirSync(dir), ['sync.lock'])
   release()
-  assert.equal(existsSync(file), false)
+  assert.deepEqual(readdirSync(dir), [])
 })
 
 test('writeTextFile: uses a unique temp file and leaves no temp files behind', (t) => {
