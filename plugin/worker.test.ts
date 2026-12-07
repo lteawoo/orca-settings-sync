@@ -712,3 +712,47 @@ test('unprotectable existing backups do not break sync.getState or sync.check', 
   assert.equal(state.error, undefined)
   assert.equal(state.configured, true)
 })
+
+test('large keybindings and settings stay below the 256 KiB worker payload limit without truncating synced data', async t => {
+  const { root, paths, target, view } = await fixture(t)
+  const localBindings = { bindings: Array.from({ length: 4500 }, (_, i) => ({ key: `ctrl+shift+${i}`, command: `local.cmd.${'x'.repeat(40)}.${i}` })) }
+  const remoteBindings = { bindings: Array.from({ length: 4500 }, (_, i) => ({ key: `ctrl+alt+${i}`, command: `remote.cmd.${'y'.repeat(40)}.${i}` })) }
+  writeJsonFile(paths.keybindingsFile, localBindings)
+  await view.request('sync.init', target)
+
+  const reviewRes = await view.request('sync.review')
+  assert.ok(reviewRes.review)
+  assert.ok(Buffer.byteLength(JSON.stringify(reviewRes), 'utf8') < 256 * 1024, 'sync.review payload must stay below 256 KiB')
+  const confirmed = await view.request('sync.confirm', { token: reviewRes.review.token, decisions: {} })
+  assert.equal(confirmed.error, undefined)
+  assert.deepEqual(readStorageSnapshot(target.path)?.snapshot.keybindings, localBindings, 'published keybindings must not be truncated')
+
+  // Create a large conflict by changing both storage and local keybindings after baseline.
+  const stored = readStorageSnapshot(target.path)!
+  stored.snapshot.keybindings = remoteBindings
+  writeStorageSnapshot(target.path, stored.snapshot, stored.meta)
+  const updatedLocal = { bindings: [...localBindings.bindings, { key: 'ctrl+k', command: 'local.extra' }] }
+  writeJsonFile(paths.keybindingsFile, updatedLocal)
+
+  const conflictRes = await view.request('sync.check')
+  assert.equal(conflictRes.conflicts.length, 1)
+  assert.ok(Buffer.byteLength(JSON.stringify(conflictRes), 'utf8') < 256 * 1024, 'conflict status payload must stay below 256 KiB')
+  assert.ok(conflictRes.conflicts[0]!.local.endsWith('…'))
+  assert.ok(conflictRes.conflicts[0]!.remote.endsWith('…'))
+
+  const overwriteRes = await view.request('sync.previewOverwrite', { source: 'local' })
+  assert.ok(overwriteRes.changes.length > 0)
+  assert.ok(Buffer.byteLength(JSON.stringify(overwriteRes), 'utf8') < 256 * 1024, 'overwrite preview payload must stay below 256 KiB')
+
+  // Resolving the conflict must still publish the full, untruncated value.
+  const resolvedReview = await view.request('sync.review', { decisions: { [conflictRes.conflicts[0]!.key]: 'local' } })
+  assert.ok(resolvedReview.review)
+  assert.ok(Buffer.byteLength(JSON.stringify(resolvedReview), 'utf8') < 256 * 1024)
+  await view.request('sync.confirm', { token: resolvedReview.review.token, decisions: { [conflictRes.conflicts[0]!.key]: 'local' } })
+  assert.deepEqual(readStorageSnapshot(target.path)?.snapshot.keybindings, updatedLocal)
+
+  for (const post of view.posts) {
+    assert.ok(Buffer.byteLength(JSON.stringify(post.payload), 'utf8') < 256 * 1024, `posted ${post.event} must stay below 256 KiB`)
+  }
+  assert.ok(root)
+})
