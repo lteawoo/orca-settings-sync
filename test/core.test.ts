@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -166,6 +166,32 @@ test('lock: a second holder is refused while the first is alive; a dead owner is
   writeFileSync(file, JSON.stringify({ pid: 2 ** 22 + 12345, at: Date.now() }))
   const release = acquireLock(file)
   release()
+})
+
+test('lock: releasing a replaced lock keeps the new owner and fresh unreadable locks are not deleted as stale', async (t) => {
+  const { acquireLock, SyncLockedError } = await import('../src/engine/lock.ts')
+  const dir = mkdtempSync(join(tmpdir(), 'orca-sync-lock-race-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'sync.lock')
+
+  const releaseOld = acquireLock(file)
+  const replacement = JSON.stringify({ pid: process.ppid, at: Date.now(), token: 'other-owner' })
+  writeFileSync(file, replacement)
+  releaseOld()
+  assert.equal(existsSync(file), true, 'old release must not delete a lock now owned by another holder')
+  assert.equal(readFileSync(file, 'utf8'), replacement)
+
+  // A just-created empty lock (mid-write by another process) must not be treated as stale and deleted.
+  writeFileSync(file, '')
+  assert.throws(() => acquireLock(file), SyncLockedError)
+  assert.equal(existsSync(file), true, 'fresh unreadable lock file must stay intact')
+
+  // An old unreadable lock is genuinely stale and can be taken over.
+  const past = new Date(Date.now() - 10_000)
+  utimesSync(file, past, past)
+  const release = acquireLock(file)
+  release()
+  assert.equal(existsSync(file), false)
 })
 
 test('writeTextFile: uses a unique temp file and leaves no temp files behind', (t) => {
