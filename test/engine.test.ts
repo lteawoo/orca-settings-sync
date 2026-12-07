@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { writeJsonFile } from '../src/core/json.ts'
-import { approveKeyReview, applyPending, overwritePlan, discardPending, execute, merge, prepare, PushRejectedError } from '../src/engine/engine.ts'
+import { approveKeyReview, applyPending, overwritePlan, discardPending, execute, merge, prepare, PushRejectedError, summarizePending } from '../src/engine/engine.ts'
 import { createStorage } from '../src/storage/storage.ts'
 import { readStorageSnapshot, writeStorageSnapshot } from '../src/core/snapshot.ts'
 import { backupKeybindings } from '../src/orca/keybindings.ts'
@@ -296,4 +296,33 @@ test('existing and new backups are private, and the owner can restore the databa
       }
     }
   }
+})
+
+test('unprotectable existing backups do not block read-only inspection, while applyPending still aborts before touching the profile', t => {
+  const root = tempDir('backup-readonly')
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const storage = { type: 'folder' as const, path: join(root, 'storage') }
+  const a = machine(join(root, 'a'), baseSettings(), storage)
+  const b = machine(join(root, 'b'), baseSettings(), storage)
+  syncOnce(a)
+  syncOnce(b)
+  editSettings(a.paths, s => { s.theme = 'light' })
+  syncOnce(a)
+  setOrcaRunning(b.paths, true)
+  assert.equal(syncOnce(b).result.apply.status, 'blocked')
+  setOrcaRunning(b.paths, false)
+
+  // Make the backups path unprotectable to simulate an ACL/filesystem restriction.
+  const unsafeBackupEntry = join(b.state.backupsRoot, '2026-01-01T00-00-00-000Z')
+  mkdirSync(b.state.backupsRoot, { recursive: true })
+  writeFileSync(unsafeBackupEntry, 'not-a-directory')
+
+  const freshState = new ToolState(b.state.home)
+  const freshCtx = { ...b, state: freshState }
+  const summary = summarizePending(freshCtx)
+  assert.equal(summary.waiting.length, 1)
+
+  assert.throws(() => applyPending(freshCtx), /Unsafe backup directory/)
+  assert.equal(settingsOf(b.paths).theme, 'dark', 'profile must remain untouched when backup protection fails')
+  assert.equal(freshState.readPending(b.paths.profileId)?.changes.length, 1)
 })

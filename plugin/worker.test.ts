@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import { join } from 'node:path'
@@ -697,4 +697,18 @@ test('configured responses omit empty keyReview and stay strict JSON without an 
   assert.equal(Object.hasOwn(state, 'keyReview'), false)
   const checked = await view.request('sync.check')
   assert.equal(Object.hasOwn(checked, 'keyReview'), false)
+})
+
+test('unprotectable existing backups do not break sync.getState or sync.check', async t => {
+  const { target, store, view } = await fixture(t)
+  await view.request('sync.init', target)
+  mkdirSync(store.backupsRoot, { recursive: true })
+  writeFileSync(join(store.backupsRoot, '2026-01-01T00-00-00-000Z'), 'not-a-directory')
+
+  const checked = await view.request('sync.check')
+  assert.equal(checked.error, undefined)
+  assert.equal(checked.configured, true)
+  const state = await view.request('sync.getState')
+  assert.equal(state.error, undefined)
+  assert.equal(state.configured, true)
 })
