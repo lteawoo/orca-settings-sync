@@ -26,6 +26,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   deactivate()
   let disposed = false
   const abort = new AbortController()
+  const storageOptions = { signal: abort.signal }
   let timer: ReturnType<typeof setInterval> | undefined
   let startup: ReturnType<typeof setTimeout> | undefined
   let generation = 0
@@ -87,7 +88,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   async function perform(action: Action) {
     const previous = cached
     if (action.kind === 'auto' && previous?.review) return payload(previous)
-    let state = previous ?? emptyState(toolHome())
+    let state = { ...(previous ?? emptyState(toolHome())), busy: false }
     try {
       await initialLanguage
       await display({ ...state, busy: true })
@@ -107,7 +108,8 @@ export default function activate(orca: OrcaWorkerApi): void {
           const storage = createStorage(target, store.gitDir)
           const ctx = { paths, storage, state: store }
           if (action.kind === 'init') {
-            storage.refresh()
+            await storage.refreshAsync(storageOptions)
+            if (disposed) return payload(state)
             if (target.type === 'folder') accessSync(target.path, constants.R_OK | constants.W_OK)
             if (previousTarget && !deepEqual(previousTarget, target)) {
               cancelApplyWaiter(ctx)
@@ -117,7 +119,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           }
           state = configuredState(ctx, target)
           if (action.kind === 'init') state.notice = { key: 'initialized', params: { storage: state.storageDescription! } }
-          state = inspect(ctx, state, action, settings.applyOnExit === true).state
+          state = (await inspect(ctx, state, action, settings.applyOnExit === true, storageOptions)).state
         } finally {
           release()
         }
@@ -144,19 +146,28 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   async function overwrite(source: Side, confirmation?: { token: string }): Promise<OverwritePreview> {
     await initialLanguage
-    const settings = await orca.settings.get()
-    const store = new ToolState(settingsHome(settings.stateFolder))
+    const previous = cached
+    const state = { ...(previous ?? emptyState(toolHome())), busy: false }
+    await display({ ...state, busy: true })
+    let failed = false
     try {
+      const settings = await orca.settings.get()
+      const store = new ToolState(settingsHome(settings.stateFolder))
       if (disposed || !['local', 'remote'].includes(source)) throw new WorkerError('overwriteStale')
-      return await withLock(store.lockFile, () => {
+      return await withLock(store.lockFile, async () => {
         const context = configuredContext(store)
         if (!context) throw new WorkerError('setupTip')
         const { ctx, target } = context
-        return reviewOverwrite(ctx, target, source, { locale: locale(), applyOnExit: settings.applyOnExit === true, confirmation })
+        return await reviewOverwrite(ctx, target, source, {
+          locale: locale(), applyOnExit: settings.applyOnExit === true, confirmation, storageOptions,
+        })
       })
     } catch (error) {
+      failed = true
       const failure = failureMessage(error instanceof PushRejectedError ? new WorkerError('overwriteStale') : error)
       throw new Error(formatMessage(failure, locale()))
+    } finally {
+      if (!disposed && (!confirmation || failed)) await display(previous ?? state)
     }
   }
 

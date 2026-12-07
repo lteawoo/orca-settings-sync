@@ -3,10 +3,11 @@ import { deepEqual, formatPath, leafChanges, type LeafChange, preview, stableStr
 import { conflictKey, deciderFrom, type Side } from '../../src/core/merge3.ts'
 import { emptyPlugins, oldestSince, readStorageSnapshot, snapshotTree } from '../../src/core/snapshot.ts'
 import {
-  approveKeyReview, discardPending, execute, MAX_PUBLISH_ATTEMPTS, merge, pendingSummary, prepare, PushRejectedError, readInputs,
+  approveKeyReview, discardPending, executeAsync, MAX_PUBLISH_ATTEMPTS, merge, pendingSummary, prepareAsync, PushRejectedError, readInputs,
   STALE_PENDING_DAYS, summarizePending, waitingId, type EngineContext,
 } from '../../src/engine/engine.ts'
 import { cancelApplyWaiter, runningWaiter, startApplyWaiter } from '../../src/engine/waiter.ts'
+import type { StorageOptions } from '../../src/storage/storage.ts'
 import type { StorageTarget, SyncRunInput, SyncStatusPayload } from '../protocol.ts'
 import { MAX_CONFLICT_VALUE_CHARS, MAX_REVIEW_VALUE_CHARS, type WorkerState } from './state.ts'
 
@@ -24,13 +25,15 @@ function waitingRevision(ids: string[]): string {
   return createHash('sha256').update(ids.join('')).digest('hex')
 }
 
-export function inspect(ctx: EngineContext, state: WorkerState, action: Action, applyOnExit: boolean) {
+export async function inspect(
+  ctx: EngineContext, state: WorkerState, action: Action, applyOnExit: boolean, storageOptions?: StorageOptions,
+) {
   const choices = 'choices' in action ? action.choices : undefined
   const answers = new Map(Object.entries(choices?.decisions ?? {}).filter(([, v]) => v === 'local' || v === 'remote'))
   const prefer: Side | undefined = choices?.prefer === 'local' || choices?.prefer === 'remote' ? choices.prefer : undefined
   const refresh = ['sync', 'auto', 'review', 'confirm', 'check', 'approveKeys'].includes(action.kind)
   for (let attempt = 1; ; attempt++) {
-    let inputs = refresh ? prepare(ctx) : readInputs(ctx)
+    let inputs = refresh ? await prepareAsync(ctx, storageOptions) : readInputs(ctx)
     if (action.kind === 'approveKeys') {
       if (approveKeyReview(ctx, action.token)) inputs = readInputs(ctx)
       else state.failure = { key: 'reviewChanged' }
@@ -84,7 +87,7 @@ export function inspect(ctx: EngineContext, state: WorkerState, action: Action, 
     const canExecute = resolved && (action.kind === 'sync' || confirmed || (action.kind === 'auto' && !!inputs.base))
     if (canExecute) {
       try {
-        const result = execute(ctx, plan, { applyLocal: false })
+        const result = await executeAsync(ctx, plan, { applyLocal: false, storage: storageOptions })
         pending = result.apply
         if (result.published) {
           state.notice = { key: 'published' }
