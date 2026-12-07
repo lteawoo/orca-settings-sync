@@ -18,6 +18,7 @@ import { ToolState } from '../src/engine/state.ts'
 import { createStorage } from '../src/storage/storage.ts'
 import { m } from './messages.ts'
 import type { SyncStatusPayload } from './protocol.ts'
+import { boundOverwritePreview, boundStatusPayload, emptyState, MAX_PAYLOAD_BYTES } from './worker/state.ts'
 import * as worker from './worker.ts'
 
 // Without an open panel, auto mode follows the OS locale, like the worker does.
@@ -792,4 +793,36 @@ test('many moderate changes stay below the 256 KiB payload limit across review, 
   for (const post of view.posts) {
     assert.ok(Buffer.byteLength(JSON.stringify(post.payload), 'utf8') < 256 * 1024, `posted ${post.event} must stay below 256 KiB`)
   }
+})
+
+test('multi-step payload list capping preserves the exact omitted count', () => {
+  const total = 3000
+  const items = Array.from({ length: total }, (_, i) => ({
+    path: `settings.bulkKeyWithLongName_${String(i).padStart(4, '0')}_${'x'.repeat(40)}`,
+    before: '"a"',
+    after: '"b"',
+  }))
+  const status: SyncStatusPayload = {
+    ...emptyState('/tmp/home'),
+    locale: 'en',
+    waiting: items,
+    review: { token: 'tok', outgoing: items, incoming: [], needsBaseline: false, decisions: {} },
+  }
+  const boundedStatus = boundStatusPayload(status)
+  assert.ok(Buffer.byteLength(JSON.stringify(boundedStatus), 'utf8') <= MAX_PAYLOAD_BYTES)
+  for (const list of [boundedStatus.waiting, boundedStatus.review!.outgoing]) {
+    const sentinel = list.at(-1)!.path
+    const match = /^… \(\+(\d+)\)$/.exec(sentinel)
+    assert.ok(match, `expected omitted sentinel, got ${sentinel}`)
+    assert.equal((list.length - 1) + Number(match[1]), total)
+  }
+
+  const boundedOverwrite = boundOverwritePreview({
+    source: 'local', token: 'tok', changes: items, cancelled: [], unsupported: [],
+  })
+  assert.ok(Buffer.byteLength(JSON.stringify(boundedOverwrite), 'utf8') <= MAX_PAYLOAD_BYTES)
+  const sentinel = boundedOverwrite.changes.at(-1)!.path
+  const match = /^… \(\+(\d+)\)$/.exec(sentinel)
+  assert.ok(match, `expected omitted sentinel, got ${sentinel}`)
+  assert.equal((boundedOverwrite.changes.length - 1) + Number(match[1]), total)
 })

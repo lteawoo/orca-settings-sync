@@ -48,21 +48,22 @@ export function boundStatusPayload(status: SyncStatusPayload): SyncStatusPayload
     }
     if (payloadBytes(next) <= MAX_PAYLOAD_BYTES) return next
   }
+  const trimmed = next
   let limit = Math.max(
-    next.waiting.length,
-    next.review?.outgoing.length ?? 0,
-    next.review?.incoming.length ?? 0,
+    trimmed.waiting.length,
+    trimmed.review?.outgoing.length ?? 0,
+    trimmed.review?.incoming.length ?? 0,
   )
   while (payloadBytes(next) > MAX_PAYLOAD_BYTES && limit > 1) {
     limit = Math.max(1, Math.floor(limit / 2))
     next = {
-      ...next,
-      waiting: capChangeList(next.waiting, limit),
-      ...(next.review && {
+      ...trimmed,
+      waiting: capChangeList(trimmed.waiting, limit),
+      ...(trimmed.review && {
         review: {
-          ...next.review,
-          outgoing: capChangeList(next.review.outgoing, limit),
-          incoming: capChangeList(next.review.incoming, limit),
+          ...trimmed.review,
+          outgoing: capChangeList(trimmed.review.outgoing, limit),
+          incoming: capChangeList(trimmed.review.incoming, limit),
         },
       }),
     }
@@ -77,10 +78,11 @@ export function boundOverwritePreview(previewData: OverwritePreview): OverwriteP
     next = { ...next, changes: trimChanges(next.changes, max) }
     if (payloadBytes(next) <= MAX_PAYLOAD_BYTES) return next
   }
-  let limit = next.changes.length
+  const trimmed = next
+  let limit = trimmed.changes.length
   while (payloadBytes(next) > MAX_PAYLOAD_BYTES && limit > 1) {
     limit = Math.max(1, Math.floor(limit / 2))
-    next = { ...next, changes: capChangeList(next.changes, limit) }
+    next = { ...trimmed, changes: capChangeList(trimmed.changes, limit) }
   }
   return next
 }
