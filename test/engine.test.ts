@@ -191,6 +191,63 @@ test('switching Git storage to an empty remote starts with an empty snapshot and
   assert.equal(execFileSync('git', ['rev-list', '--count', 'main'], { cwd: second, encoding: 'utf8' }).trim(), '1')
 })
 
+test('git storage: falls back to a default commit identity only when user.name or user.email is unset', (t) => {
+  const root = tempDir('git-identity')
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const envKeys = [
+    'GIT_CONFIG_GLOBAL',
+    'GIT_CONFIG_NOSYSTEM',
+    'GIT_AUTHOR_NAME',
+    'GIT_AUTHOR_EMAIL',
+    'GIT_COMMITTER_NAME',
+    'GIT_COMMITTER_EMAIL',
+    'EMAIL',
+  ] as const
+  const saved = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]))
+  t.after(() => {
+    for (const k of envKeys) {
+      if (saved[k] === undefined) delete process.env[k]
+      else process.env[k] = saved[k]
+    }
+  })
+
+  for (const k of envKeys) delete process.env[k]
+  const emptyConfig = join(root, 'empty.gitconfig')
+  // useConfigOnly mirrors includeIf setups and prevents Git from guessing an OS account identity.
+  writeFileSync(emptyConfig, '[user]\n\tuseConfigOnly = true\n')
+  process.env.GIT_CONFIG_GLOBAL = emptyConfig
+  process.env.GIT_CONFIG_NOSYSTEM = '1'
+
+  const remote1 = join(root, 'remote-fallback.git')
+  execFileSync('git', ['init', '--quiet', '--bare', remote1])
+  const m1 = machine(join(root, 'm1'), baseSettings(), { type: 'git', url: remote1, branch: 'main' })
+  assert.equal(syncOnce(m1).result.published, 'pushed')
+  const fallbackAuthor = execFileSync('git', ['log', '-1', '--format=%an <%ae>', 'main'], { cwd: remote1, encoding: 'utf8' }).trim()
+  assert.equal(fallbackAuthor, 'orca-settings-sync <orca-settings-sync@local>')
+
+  const partialConfig = join(root, 'partial.gitconfig')
+  writeFileSync(partialConfig, '[user]\n\tuseConfigOnly = true\n\tname = Partial User\n')
+  process.env.GIT_CONFIG_GLOBAL = partialConfig
+
+  const remote2 = join(root, 'remote-partial.git')
+  execFileSync('git', ['init', '--quiet', '--bare', remote2])
+  const m2 = machine(join(root, 'm2'), baseSettings(), { type: 'git', url: remote2, branch: 'main' })
+  assert.equal(syncOnce(m2).result.published, 'pushed')
+  const partialAuthor = execFileSync('git', ['log', '-1', '--format=%an <%ae>', 'main'], { cwd: remote2, encoding: 'utf8' }).trim()
+  assert.equal(partialAuthor, 'Partial User <orca-settings-sync@local>')
+
+  const customConfig = join(root, 'custom.gitconfig')
+  writeFileSync(customConfig, '[user]\n\tuseConfigOnly = true\n\tname = Alice Example\n\temail = alice@example.com\n')
+  process.env.GIT_CONFIG_GLOBAL = customConfig
+
+  const remote3 = join(root, 'remote-custom.git')
+  execFileSync('git', ['init', '--quiet', '--bare', remote3])
+  const m3 = machine(join(root, 'm3'), baseSettings(), { type: 'git', url: remote3, branch: 'main' })
+  assert.equal(syncOnce(m3).result.published, 'pushed')
+  const customAuthor = execFileSync('git', ['log', '-1', '--format=%an <%ae>', 'main'], { cwd: remote3, encoding: 'utf8' }).trim()
+  assert.equal(customAuthor, 'Alice Example <alice@example.com>')
+})
+
 test('custom key approval is local to a profile and storage and only covers the reviewed list', t => {
   const root = tempDir('consent')
   t.after(() => rmSync(root, { recursive: true, force: true }))
