@@ -1,6 +1,6 @@
 {
   "name": "orca-settings-sync",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Sync Orca settings, keybindings and plugins across machines through a git repo or folder you own. Unofficial.",
   "license": "MIT",
   "type": "module",
