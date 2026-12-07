@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { writeTextFile } from '../src/core/json.ts'
 import { merge3 } from '../src/core/merge3.ts'
 import { applyOverlay, applyPortable, extractPortable, loadDefaultRules, unclassifiedKeys, type Rules } from '../src/core/rules.ts'
 import { scanForSecrets } from '../src/core/secrets.ts'
@@ -162,4 +166,87 @@ test('lock: a second holder is refused while the first is alive; a dead owner is
   writeFileSync(file, JSON.stringify({ pid: 2 ** 22 + 12345, at: Date.now() }))
   const release = acquireLock(file)
   release()
+})
+
+test('lock: releasing a replaced lock keeps the new owner and fresh unreadable locks are not deleted as stale', async (t) => {
+  const { acquireLock, SyncLockedError } = await import('../src/engine/lock.ts')
+  const dir = mkdtempSync(join(tmpdir(), 'orca-sync-lock-race-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'sync.lock')
+
+  const releaseOld = acquireLock(file)
+  assert.deepEqual(readdirSync(dir), ['sync.lock'])
+  const releaseNew = acquireLock(file, 0)
+  releaseOld()
+  assert.equal(existsSync(file), true, 'old release must not delete a lock now owned by another holder')
+  releaseNew()
+  assert.equal(existsSync(file), false)
+
+  // A just-created empty lock (mid-write by another process) must not be treated as stale and deleted.
+  writeFileSync(file, '')
+  assert.throws(() => acquireLock(file), SyncLockedError)
+  assert.equal(existsSync(file), true, 'fresh unreadable lock file must stay intact')
+
+  // An old unreadable lock is genuinely stale and can be taken over.
+  const past = new Date(Date.now() - 10_000)
+  utimesSync(file, past, past)
+  const release = acquireLock(file)
+  assert.deepEqual(readdirSync(dir), ['sync.lock'])
+  release()
+  assert.deepEqual(readdirSync(dir), [])
+})
+
+test('writeTextFile: uses a unique temp file and leaves no temp files behind', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'orca-sync-json-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'state.json')
+  mkdirSync(`${file}.tmp`)
+
+  assert.equal(writeTextFile(file, '{"a":1}\n'), true)
+  assert.equal(readFileSync(file, 'utf8'), '{"a":1}\n')
+  assert.equal(writeTextFile(file, '{"a":1}\n'), false)
+  assert.deepEqual(readdirSync(dir).sort(), ['state.json', 'state.json.tmp'])
+})
+
+test('writeTextFile: retries transient EPERM/EBUSY on rename and cleans up temp file on failure', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'orca-sync-json-retry-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'state.json')
+
+  const transientCodes = ['EPERM', 'EBUSY']
+  const delays: number[] = []
+  let attempts = 0
+  assert.equal(writeTextFile(file, 'first\n', {
+    rename(from, to) {
+      attempts++
+      const code = transientCodes.shift()
+      if (code) throw Object.assign(new Error(code), { code })
+      renameSync(from, to)
+    },
+    sleep: (ms) => delays.push(ms),
+  }), true)
+  assert.equal(attempts, 3)
+  assert.equal(delays.length, 2)
+  assert.equal(readFileSync(file, 'utf8'), 'first\n')
+  assert.deepEqual(readdirSync(dir), ['state.json'])
+
+  assert.throws(() => writeTextFile(file, 'second\n', {
+    rename() {
+      throw Object.assign(new Error('still busy'), { code: 'EBUSY' })
+    },
+    sleep: () => {},
+  }), { code: 'EBUSY' })
+  assert.equal(readFileSync(file, 'utf8'), 'first\n')
+  assert.deepEqual(readdirSync(dir), ['state.json'])
+
+  let nonRetryAttempts = 0
+  assert.throws(() => writeTextFile(file, 'third\n', {
+    rename() {
+      nonRetryAttempts++
+      throw Object.assign(new Error('not retriable'), { code: 'EXDEV' })
+    },
+    sleep: () => {},
+  }), { code: 'EXDEV' })
+  assert.equal(nonRetryAttempts, 1)
+  assert.deepEqual(readdirSync(dir), ['state.json'])
 })

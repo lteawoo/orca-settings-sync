@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
@@ -87,14 +88,45 @@ export function readJsonFile<T>(file: string): T | null {
   return JSON.parse(readFileSync(file, 'utf8')) as T
 }
 
+const RENAME_RETRY_DELAYS_MS = [10, 25, 50, 100]
+const sleepBuffer = new Int32Array(new SharedArrayBuffer(4))
+
+function sleepSync(ms: number): void {
+  Atomics.wait(sleepBuffer, 0, 0, ms)
+}
+
+export type WriteTextOptions = {
+  rename?: typeof renameSync
+  sleep?: (ms: number) => void
+}
+
 /** Writes atomically (temp file + rename). Returns false when the content was already identical. */
-export function writeTextFile(file: string, text: string): boolean {
+export function writeTextFile(file: string, text: string, options?: WriteTextOptions): boolean {
   if (existsSync(file) && readFileSync(file, 'utf8') === text) return false
   mkdirSync(dirname(file), { recursive: true })
-  const tmp = `${file}.tmp`
-  writeFileSync(tmp, text, 'utf8')
-  renameSync(tmp, file)
-  return true
+  const rename = options?.rename ?? renameSync
+  const sleep = options?.sleep ?? sleepSync
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    writeFileSync(tmp, text, 'utf8')
+    for (let attempt = 0; ; attempt++) {
+      try {
+        rename(tmp, file)
+        return true
+      } catch (error) {
+        const code = (error as { code?: string }).code
+        const delay = RENAME_RETRY_DELAYS_MS[attempt]
+        if ((code !== 'EPERM' && code !== 'EBUSY') || delay === undefined) throw error
+        sleep(delay)
+      }
+    }
+  } catch (error) {
+    try {
+      rmSync(tmp, { force: true })
+    } catch {
+    }
+    throw error
+  }
 }
 
 export function writeJsonFile(file: string, value: unknown): boolean {
