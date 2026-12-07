@@ -35,7 +35,6 @@ export class ToolState {
   readonly home: string
   constructor(home: string = toolHome()) {
     this.home = home
-    protectExistingBackups(this.backupsRoot)
   }
 
   get configFile(): string {
@@ -51,6 +50,7 @@ export class ToolState {
     return join(this.backupsRoot, at.toISOString().replace(/[:.]/g, '-'))
   }
   createBackupDir(): string {
+    protectExistingBackups(this.backupsRoot)
     privateBackupDir(this.backupsRoot)
     return this.backupDir()
   }

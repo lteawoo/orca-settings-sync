@@ -8,7 +8,7 @@ import {
 } from '../../src/engine/engine.ts'
 import { cancelApplyWaiter, runningWaiter, startApplyWaiter } from '../../src/engine/waiter.ts'
 import type { StorageTarget, SyncRunInput, SyncStatusPayload } from '../protocol.ts'
-import type { WorkerState } from './state.ts'
+import { MAX_CONFLICT_VALUE_CHARS, MAX_REVIEW_VALUE_CHARS, type WorkerState } from './state.ts'
 
 export type Action =
   | { kind: 'init'; target: StorageTarget }
@@ -67,8 +67,8 @@ export function inspect(ctx: EngineContext, state: WorkerState, action: Action, 
         const target = snapshotTree(plan.merged)
         const storage = inputs.remote ?? { settings: {}, ui: {}, plugins: emptyPlugins() }
         const rows = (changes: LeafChange[]) => changes.map(({ path, before, after }) => ({
-          path: formatPath(path), before: before === undefined ? '—' : preview(before, Infinity),
-          after: after === undefined ? '—' : preview(after, Infinity),
+          path: formatPath(path), before: before === undefined ? '—' : preview(before, MAX_REVIEW_VALUE_CHARS),
+          after: after === undefined ? '—' : preview(after, MAX_REVIEW_VALUE_CHARS),
         }))
         review = {
           token, decisions: Object.fromEntries(answers), needsBaseline: !inputs.remote || !deepEqual(inputs.base, plan.merged),
@@ -116,7 +116,7 @@ export function inspect(ctx: EngineContext, state: WorkerState, action: Action, 
       ...baseState, ...(inputs.keyReview.keys.length > 0 && { keyReview: inputs.keyReview }), ...(review && { review }), checkedAt: new Date().toISOString(), remoteUpdatedAt: meta?.updatedAt ?? null,
       remoteOrcaVersion: meta?.orcaVersion ?? null, firstSync: !canExecute && plan.firstSync,
       conflicts: canExecute ? [] : plan.conflicts.map(c => ({
-        key: conflictKey(c.path), path: formatPath(c.path), local: preview(c.local, Infinity), remote: preview(c.remote, Infinity),
+        key: conflictKey(c.path), path: formatPath(c.path), local: preview(c.local, MAX_CONFLICT_VALUE_CHARS), remote: preview(c.remote, MAX_CONFLICT_VALUE_CHARS),
       })),
       waiting: pending.waiting.map(c => ({
         path: formatPath(c.path), before: preview(c.expected), after: preview(c.target), ...(c.since && { since: c.since }),

@@ -1,6 +1,9 @@
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
 
 // Pass paths as data, including paths containing spaces, quotes or wildcard characters.
 const windowsAcl = `
@@ -26,11 +29,23 @@ foreach ($path in (ConvertFrom-Json $env:ORCA_BACKUP_PATHS)) {
   }
 }`
 
-function securePaths(paths: string[]): void {
+function validatePaths(paths: string[]): void {
   for (const path of paths) {
     const stat = lstatSync(path)
     if (!stat.isDirectory() && !(stat.isFile() && stat.nlink === 1)) throw new Error('Unsafe backup path: ' + path)
   }
+}
+
+function applyPosixModes(paths: string[]): void {
+  for (const path of paths) {
+    const mode = lstatSync(path).isDirectory() ? 0o700 : 0o600
+    chmodSync(path, mode)
+    if ((lstatSync(path).mode & 0o777) !== mode) throw new Error('Cannot restrict access to ' + path)
+  }
+}
+
+function securePaths(paths: string[]): void {
+  validatePaths(paths)
   if (process.platform === 'win32') {
     const shell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     execFileSync(shell, ['-NoProfile', '-NonInteractive', '-Command', windowsAcl], {
@@ -40,18 +55,26 @@ function securePaths(paths: string[]): void {
   }
   // macOS ACLs can grant additional access independently of the POSIX mode.
   if (process.platform === 'darwin') execFileSync('/bin/chmod', ['-N', ...paths])
-  for (const path of paths) {
-    const mode = lstatSync(path).isDirectory() ? 0o700 : 0o600
-    chmodSync(path, mode)
-    if ((lstatSync(path).mode & 0o777) !== mode) throw new Error('Cannot restrict access to ' + path)
+  applyPosixModes(paths)
+}
+
+async function securePathsAsync(paths: string[], signal?: AbortSignal): Promise<void> {
+  validatePaths(paths)
+  if (process.platform === 'win32') {
+    const shell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    await execFileAsync(shell, ['-NoProfile', '-NonInteractive', '-Command', windowsAcl], {
+      env: { ...process.env, ORCA_BACKUP_PATHS: JSON.stringify(paths) }, windowsHide: true, signal,
+    })
+    return
   }
+  if (process.platform === 'darwin') await execFileAsync('/bin/chmod', ['-N', ...paths], { signal })
+  applyPosixModes(paths)
 }
 
 const checkedRoots = new Set<string>()
 
-/** Previous releases kept up to ten timestamped directories. Only touch tool-owned names. */
-export function protectExistingBackups(root: string): void {
-  if (checkedRoots.has(root) || !existsSync(root)) return
+function existingBackupPaths(root: string): string[] | null {
+  if (checkedRoots.has(root) || !existsSync(root)) return null
   if (!lstatSync(root).isDirectory()) throw new Error('Unsafe backup directory: ' + root)
   const paths = [root]
   for (const name of readdirSync(root)) {
@@ -64,7 +87,21 @@ export function protectExistingBackups(root: string): void {
       if (existsSync(path)) paths.push(path)
     }
   }
+  return paths
+}
+
+/** Previous releases kept up to ten timestamped directories. Only touch tool-owned names. */
+export function protectExistingBackups(root: string): void {
+  const paths = existingBackupPaths(root)
+  if (!paths) return
   securePaths(paths)
+  checkedRoots.add(root)
+}
+
+export async function protectExistingBackupsAsync(root: string, signal?: AbortSignal): Promise<void> {
+  const paths = existingBackupPaths(root)
+  if (!paths) return
+  await securePathsAsync(paths, signal)
   checkedRoots.add(root)
 }
 

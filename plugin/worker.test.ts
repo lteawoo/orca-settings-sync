@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import { join } from 'node:path'
@@ -18,6 +18,7 @@ import { ToolState } from '../src/engine/state.ts'
 import { createStorage } from '../src/storage/storage.ts'
 import { m } from './messages.ts'
 import type { SyncStatusPayload } from './protocol.ts'
+import { boundOverwritePreview, boundStatusPayload, emptyState, MAX_PAYLOAD_BYTES } from './worker/state.ts'
 import * as worker from './worker.ts'
 
 // Without an open panel, auto mode follows the OS locale, like the worker does.
@@ -697,4 +698,131 @@ test('configured responses omit empty keyReview and stay strict JSON without an 
   assert.equal(Object.hasOwn(state, 'keyReview'), false)
   const checked = await view.request('sync.check')
   assert.equal(Object.hasOwn(checked, 'keyReview'), false)
+})
+
+test('unprotectable existing backups do not break sync.getState or sync.check', async t => {
+  const { target, store, view } = await fixture(t)
+  await view.request('sync.init', target)
+  mkdirSync(store.backupsRoot, { recursive: true })
+  writeFileSync(join(store.backupsRoot, '2026-01-01T00-00-00-000Z'), 'not-a-directory')
+
+  const checked = await view.request('sync.check')
+  assert.equal(checked.error, undefined)
+  assert.equal(checked.configured, true)
+  const state = await view.request('sync.getState')
+  assert.equal(state.error, undefined)
+  assert.equal(state.configured, true)
+})
+
+test('large keybindings and settings stay below the 256 KiB worker payload limit without truncating synced data', async t => {
+  const { paths, target, view } = await fixture(t)
+  const localBindings = { bindings: Array.from({ length: 4500 }, (_, i) => ({ key: `ctrl+shift+${i}`, command: `local.cmd.${'x'.repeat(40)}.${i}` })) }
+  const remoteBindings = { bindings: Array.from({ length: 4500 }, (_, i) => ({ key: `ctrl+alt+${i}`, command: `remote.cmd.${'y'.repeat(40)}.${i}` })) }
+  writeJsonFile(paths.keybindingsFile, localBindings)
+  await view.request('sync.init', target)
+
+  const reviewRes = await view.request('sync.review')
+  assert.ok(reviewRes.review)
+  assert.ok(Buffer.byteLength(JSON.stringify(reviewRes), 'utf8') < 256 * 1024, 'sync.review payload must stay below 256 KiB')
+  const confirmed = await view.request('sync.confirm', { token: reviewRes.review.token, decisions: {} })
+  assert.equal(confirmed.error, undefined)
+  assert.deepEqual(readStorageSnapshot(target.path)?.snapshot.keybindings, localBindings, 'published keybindings must not be truncated')
+
+  // Create a large conflict by changing both storage and local keybindings after baseline.
+  const stored = readStorageSnapshot(target.path)!
+  stored.snapshot.keybindings = remoteBindings
+  writeStorageSnapshot(target.path, stored.snapshot, stored.meta)
+  const updatedLocal = { bindings: [...localBindings.bindings, { key: 'ctrl+k', command: 'local.extra' }] }
+  writeJsonFile(paths.keybindingsFile, updatedLocal)
+
+  const conflictRes = await view.request('sync.check')
+  assert.equal(conflictRes.conflicts.length, 1)
+  assert.ok(Buffer.byteLength(JSON.stringify(conflictRes), 'utf8') < 256 * 1024, 'conflict status payload must stay below 256 KiB')
+  assert.ok(conflictRes.conflicts[0]!.local.endsWith('…'))
+  assert.ok(conflictRes.conflicts[0]!.remote.endsWith('…'))
+
+  const overwriteRes = await view.request('sync.previewOverwrite', { source: 'local' })
+  assert.ok(overwriteRes.changes.length > 0)
+  assert.ok(Buffer.byteLength(JSON.stringify(overwriteRes), 'utf8') < 256 * 1024, 'overwrite preview payload must stay below 256 KiB')
+
+  // Resolving the conflict must still publish the full, untruncated value.
+  const resolvedReview = await view.request('sync.review', { decisions: { [conflictRes.conflicts[0]!.key]: 'local' } })
+  assert.ok(resolvedReview.review)
+  assert.ok(Buffer.byteLength(JSON.stringify(resolvedReview), 'utf8') < 256 * 1024)
+  await view.request('sync.confirm', { token: resolvedReview.review.token, decisions: { [conflictRes.conflicts[0]!.key]: 'local' } })
+  assert.deepEqual(readStorageSnapshot(target.path)?.snapshot.keybindings, updatedLocal)
+
+  for (const post of view.posts) {
+    assert.ok(Buffer.byteLength(JSON.stringify(post.payload), 'utf8') < 256 * 1024, `posted ${post.event} must stay below 256 KiB`)
+  }
+})
+
+test('many moderate changes stay below the 256 KiB payload limit across review, conflicts, and overwrite', async t => {
+  const { paths, target, view } = await fixture(t)
+  const keys = Array.from({ length: 90 }, (_, i) => `bulkSetting${i}`)
+  editSettings(paths, s => {
+    for (const key of keys) s[key] = 'a'.repeat(3500)
+  })
+  await view.request('sync.init', target)
+  writeJsonFile(join(target.path, 'allowlist.json'), { settings: { sync: keys } })
+  const initial = await view.request('sync.check')
+  assert.ok(initial.keyReview)
+  await view.request('sync.approveKeys', { token: initial.keyReview.token })
+
+  const reviewRes = await view.request('sync.review')
+  assert.ok(reviewRes.review)
+  assert.ok(Buffer.byteLength(JSON.stringify(reviewRes), 'utf8') < 256 * 1024)
+  await view.request('sync.confirm', { token: reviewRes.review.token, decisions: {} })
+  assert.equal(readStorageSnapshot(target.path)?.snapshot.settings.bulkSetting0, 'a'.repeat(3500))
+
+  const stored = readStorageSnapshot(target.path)!
+  for (const key of keys) stored.snapshot.settings[key] = 'r'.repeat(3500)
+  writeStorageSnapshot(target.path, stored.snapshot, stored.meta)
+  editSettings(paths, s => {
+    for (const key of keys) s[key] = 'l'.repeat(3500)
+  })
+
+  const conflictRes = await view.request('sync.check')
+  assert.equal(conflictRes.conflicts.length, keys.length)
+  assert.ok(Buffer.byteLength(JSON.stringify(conflictRes), 'utf8') < 256 * 1024)
+
+  const overwriteRes = await view.request('sync.previewOverwrite', { source: 'local' })
+  assert.ok(overwriteRes.changes.length > 0)
+  assert.ok(Buffer.byteLength(JSON.stringify(overwriteRes), 'utf8') < 256 * 1024)
+
+  for (const post of view.posts) {
+    assert.ok(Buffer.byteLength(JSON.stringify(post.payload), 'utf8') < 256 * 1024, `posted ${post.event} must stay below 256 KiB`)
+  }
+})
+
+test('multi-step payload list capping preserves the exact omitted count', () => {
+  const total = 3000
+  const items = Array.from({ length: total }, (_, i) => ({
+    path: `settings.bulkKeyWithLongName_${String(i).padStart(4, '0')}_${'x'.repeat(40)}`,
+    before: '"a"',
+    after: '"b"',
+  }))
+  const status: SyncStatusPayload = {
+    ...emptyState('/tmp/home'),
+    locale: 'en',
+    waiting: items,
+    review: { token: 'tok', outgoing: items, incoming: [], needsBaseline: false, decisions: {} },
+  }
+  const boundedStatus = boundStatusPayload(status)
+  assert.ok(Buffer.byteLength(JSON.stringify(boundedStatus), 'utf8') <= MAX_PAYLOAD_BYTES)
+  for (const list of [boundedStatus.waiting, boundedStatus.review!.outgoing]) {
+    const sentinel = list.at(-1)!.path
+    const match = /^… \(\+(\d+)\)$/.exec(sentinel)
+    assert.ok(match, `expected omitted sentinel, got ${sentinel}`)
+    assert.equal((list.length - 1) + Number(match[1]), total)
+  }
+
+  const boundedOverwrite = boundOverwritePreview({
+    source: 'local', token: 'tok', changes: items, cancelled: [], unsupported: [],
+  })
+  assert.ok(Buffer.byteLength(JSON.stringify(boundedOverwrite), 'utf8') <= MAX_PAYLOAD_BYTES)
+  const sentinel = boundedOverwrite.changes.at(-1)!.path
+  const match = /^… \(\+(\d+)\)$/.exec(sentinel)
+  assert.ok(match, `expected omitted sentinel, got ${sentinel}`)
+  assert.equal((boundedOverwrite.changes.length - 1) + Number(match[1]), total)
 })
