@@ -73,11 +73,11 @@ export async function performPlugin(
       throw new WorkerError('pluginNotPending')
     }
     await display({ ...state, busy: true })
-    const command = await withLock(store.lockFile, () => {
+    const command = await withLock(store.lockFile, async () => {
       const context = configuredContext(store)
       if (!context) throw new WorkerError('pluginNotPending')
       const { ctx, target } = context
-      const current = inspect(ctx, configuredState(ctx, target), { kind: 'read' }, false)
+      const current = await inspect(ctx, configuredState(ctx, target), { kind: 'read' }, false)
       state = current.state
       return pluginCommand(current.plugins, action, approveFingerprint)
     })
@@ -92,7 +92,7 @@ export async function performPlugin(
     }
     const activeStore = new ToolState(settingsHome(await readStateFolder()))
     if (existsSync(activeStore.configFile)) {
-      await withLock(activeStore.lockFile, () => {
+      await withLock(activeStore.lockFile, async () => {
         const context = configuredContext(activeStore)
         if (!context) {
           state = emptyState(activeStore.home)
@@ -100,7 +100,7 @@ export async function performPlugin(
         }
         const { ctx, target } = context
         const sameTarget = activeStore.home === state.stateHome && state.profileId === ctx.paths.profileId && deepEqual(state.storage, target)
-        state = inspect(ctx, configuredState(ctx, target), { kind: 'read', recordPending: sameTarget }, false).state
+        state = (await inspect(ctx, configuredState(ctx, target), { kind: 'read', recordPending: sameTarget }, false)).state
         if (sameTarget) state.notice = { key: command.notice, params: { name: command.name } }
       })
     } else {

@@ -33,7 +33,7 @@ import { installedOrcaVersion, type OrcaPaths } from '../orca/paths.ts'
 import { readPluginsState } from '../orca/plugins.ts'
 import { findRunningOrca, type OrcaHolder } from '../orca/process.ts'
 import { backupDatabase, readDocuments, restoreDatabase, verifyDocuments, writeDocuments } from '../orca/profile-db.ts'
-import { PushRejectedError, type PublishResult, type Storage } from '../storage/storage.ts'
+import { PushRejectedError, type PublishResult, type Storage, type StorageOptions } from '../storage/storage.ts'
 import type { ToolState } from './state.ts'
 
 /**
@@ -144,6 +144,11 @@ export function prepare(ctx: EngineContext): SyncInputs {
   return readInputs(ctx)
 }
 
+export async function prepareAsync(ctx: EngineContext, options?: StorageOptions): Promise<SyncInputs> {
+  await ctx.storage.refreshAsync(options)
+  return readInputs(ctx)
+}
+
 /** Reads an already refreshed storage and the local state under the same sync lock. */
 export function readInputs(ctx: EngineContext): SyncInputs {
   const stored = readStorageSnapshot(ctx.storage.dir)
@@ -241,7 +246,7 @@ function revisionOf(stored: ReturnType<typeof readStorageSnapshot>, overlay: Ret
   return createHash('sha256').update(stableStringify([stored, overlay])).digest('hex')
 }
 
-export function execute(ctx: EngineContext, plan: SyncPlan, options: { applyLocal: boolean }): ExecuteResult {
+function preparePublish(ctx: EngineContext, plan: SyncPlan): string | null {
   if (revisionOf(readStorageSnapshot(ctx.storage.dir), readStorageOverlay(ctx.storage.dir)) !== plan.storageRevision) {
     throw new PushRejectedError('Storage changed since the review. Refresh and try again.')
   }
@@ -253,12 +258,12 @@ export function execute(ctx: EngineContext, plan: SyncPlan, options: { applyLoca
   const findings = scanForSecrets({ settings: snapshot.settings, ui: snapshot.ui, keybindings: snapshot.keybindings })
   if (findings.length > 0) throw new SecretsFoundError(findings)
 
-  let published: PublishResult | null = null
-  if (plan.remote === null || plan.outgoing.length > 0) {
-    writeStorageSnapshot(ctx.storage.dir, snapshot, { orcaVersion: installedOrcaVersion(), tool: `orca-settings-sync@${TOOL_VERSION}` })
-    published = ctx.storage.publish(commitMessage(plan))
-  }
+  if (plan.remote !== null && plan.outgoing.length === 0) return null
+  writeStorageSnapshot(ctx.storage.dir, snapshot, { orcaVersion: installedOrcaVersion(), tool: `orca-settings-sync@${TOOL_VERSION}` })
+  return commitMessage(plan)
+}
 
+function finishExecute(ctx: EngineContext, plan: SyncPlan, published: PublishResult | null, applyLocal: boolean): ExecuteResult {
   // Order matters: pending before base. With base updated but no pending, the next sync would read
   // this machine's not-yet-applied values as local edits and push them back.
   ctx.state.writePending(ctx.paths.profileId, {
@@ -267,8 +272,22 @@ export function execute(ctx: EngineContext, plan: SyncPlan, options: { applyLoca
   })
   ctx.state.writeBase(ctx.paths.profileId, plan.merged)
 
-  const apply = options.applyLocal ? applyPending(ctx, plan.rules) : summarizePending(ctx, plan.rules)
+  const apply = applyLocal ? applyPending(ctx, plan.rules) : summarizePending(ctx, plan.rules)
   return { published, apply }
+}
+
+export function execute(ctx: EngineContext, plan: SyncPlan, options: { applyLocal: boolean }): ExecuteResult {
+  const message = preparePublish(ctx, plan)
+  const published = message === null ? null : ctx.storage.publish(message)
+  return finishExecute(ctx, plan, published, options.applyLocal)
+}
+
+export async function executeAsync(
+  ctx: EngineContext, plan: SyncPlan, options: { applyLocal: boolean; storage?: StorageOptions },
+): Promise<ExecuteResult> {
+  const message = preparePublish(ctx, plan)
+  const published = message === null ? null : await ctx.storage.publishAsync(message, options.storage)
+  return finishExecute(ctx, plan, published, options.applyLocal)
 }
 
 function commitMessage(plan: SyncPlan): string {

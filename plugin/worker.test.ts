@@ -889,4 +889,17 @@ process.exit(res.status ?? 1)
   const finished = await checkPromise
   assert.equal(finished.busy, false)
   assert.equal(finished.error, undefined)
+
+  // Deactivating while a slow Git fetch is in flight cancels Git and releases the sync lock.
+  rmSync(startedFile, { force: true })
+  rmSync(releaseFile, { force: true })
+  const cancelledPromise = view.request('sync.check').catch(() => null)
+  const cancelDeadline = Date.now() + 5000
+  while (!existsSync(startedFile) && Date.now() < cancelDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(existsSync(startedFile), true)
+  await view.deactivate()
+  await cancelledPromise
+  assert.equal(existsSync(store.lockFile), false, 'sync lock must be released when deactivate aborts git')
 })

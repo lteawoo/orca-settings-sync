@@ -5,8 +5,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { writeJsonFile } from '../src/core/json.ts'
-import { approveKeyReview, applyPending, overwritePlan, discardPending, execute, merge, prepare, PushRejectedError, summarizePending } from '../src/engine/engine.ts'
-import { createStorage } from '../src/storage/storage.ts'
+import { approveKeyReview, applyPending, overwritePlan, discardPending, execute, executeAsync, merge, prepare, prepareAsync, PushRejectedError, summarizePending } from '../src/engine/engine.ts'
+import { createStorage, StorageError } from '../src/storage/storage.ts'
 import { readStorageSnapshot, writeStorageSnapshot } from '../src/core/snapshot.ts'
 import { backupKeybindings } from '../src/orca/keybindings.ts'
 import { protectExistingBackupsAsync } from '../src/orca/backup-access.ts'
@@ -124,6 +124,67 @@ test('git storage: publishes to a remote and detects a concurrent push', () => {
   syncOnce(a)
   assert.equal(settingsOf(a.paths).theme, 'light')
   assert.equal(settingsOf(b.paths).terminalFontSize, 20)
+})
+
+test('git storage async: prepareAsync and executeAsync sync, enforce timeout, and honor AbortSignal', async (t) => {
+  const root = tempDir('git-async')
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const remote = join(root, 'remote.git')
+  execFileSync('git', ['init', '--quiet', '--bare', remote])
+  const priorGit = {
+    GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME,
+    GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME,
+    GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL,
+    GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL,
+  }
+  process.env.GIT_AUTHOR_NAME = process.env.GIT_COMMITTER_NAME = 'test'
+  process.env.GIT_AUTHOR_EMAIL = process.env.GIT_COMMITTER_EMAIL = 'test@example.invalid'
+  t.after(() => {
+    for (const [k, v] of Object.entries(priorGit)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  })
+
+  const storage = { type: 'git' as const, url: remote, branch: 'main' }
+  const a = machine(join(root, 'a'), baseSettings(), storage)
+  const b = machine(join(root, 'b'), baseSettings(), storage)
+
+  const planA = merge(await prepareAsync(a), () => 'local')
+  const resA = await executeAsync(a, planA, { applyLocal: true })
+  assert.equal(resA.published, 'pushed')
+
+  editSettings(b.paths, (s) => (s.theme = 'light'))
+  const staleB = merge(await prepareAsync(b), () => 'local')
+  editSettings(a.paths, (s) => (s.terminalFontSize = 22))
+  const nextA = merge(await prepareAsync(a), () => 'local')
+  assert.equal((await executeAsync(a, nextA, { applyLocal: true })).published, 'pushed')
+  await assert.rejects(() => executeAsync(b, staleB, { applyLocal: true }), PushRejectedError)
+
+  const preAborted = new AbortController()
+  preAborted.abort()
+  await assert.rejects(() => prepareAsync(b, { signal: preAborted.signal }), (err: unknown) =>
+    err instanceof StorageError && /cancelled/i.test(err.message),
+  )
+
+  const helper = join(root, 'hang-upload-pack.cjs')
+  writeFileSync(helper, `
+const buf = new Int32Array(new SharedArrayBuffer(4))
+Atomics.wait(buf, 0, 0, 5000)
+process.exit(0)
+`)
+  const uploadPackCmd = `"${process.execPath.replaceAll('\\', '/')}" "${helper.replaceAll('\\', '/')}"`
+  execFileSync('git', ['config', 'remote.origin.uploadpack', uploadPackCmd], { cwd: b.storage.dir })
+
+  await assert.rejects(() => prepareAsync(b, { timeoutMs: 150 }), (err: unknown) =>
+    err instanceof StorageError && /timed out/i.test(err.message),
+  )
+
+  const liveAbort = new AbortController()
+  setTimeout(() => liveAbort.abort(), 120)
+  await assert.rejects(() => prepareAsync(b, { signal: liveAbort.signal }), (err: unknown) =>
+    err instanceof StorageError && /cancelled/i.test(err.message),
+  )
 })
 
 test('read-back verification catches a bad write, and a backup restores the profile', () => {
