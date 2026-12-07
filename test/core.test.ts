@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -172,11 +172,53 @@ test('writeTextFile: uses a unique temp file and leaves no temp files behind', (
   const dir = mkdtempSync(join(tmpdir(), 'orca-sync-json-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const file = join(dir, 'state.json')
-  // Block the legacy fixed `${file}.tmp` path to ensure a unique temp path is used.
   mkdirSync(`${file}.tmp`)
 
   assert.equal(writeTextFile(file, '{"a":1}\n'), true)
   assert.equal(readFileSync(file, 'utf8'), '{"a":1}\n')
   assert.equal(writeTextFile(file, '{"a":1}\n'), false)
   assert.deepEqual(readdirSync(dir).sort(), ['state.json', 'state.json.tmp'])
+})
+
+test('writeTextFile: retries transient EPERM/EBUSY on rename and cleans up temp file on failure', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'orca-sync-json-retry-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'state.json')
+
+  const transientCodes = ['EPERM', 'EBUSY']
+  const delays: number[] = []
+  let attempts = 0
+  assert.equal(writeTextFile(file, 'first\n', {
+    rename(from, to) {
+      attempts++
+      const code = transientCodes.shift()
+      if (code) throw Object.assign(new Error(code), { code })
+      renameSync(from, to)
+    },
+    sleep: (ms) => delays.push(ms),
+  }), true)
+  assert.equal(attempts, 3)
+  assert.equal(delays.length, 2)
+  assert.equal(readFileSync(file, 'utf8'), 'first\n')
+  assert.deepEqual(readdirSync(dir), ['state.json'])
+
+  assert.throws(() => writeTextFile(file, 'second\n', {
+    rename() {
+      throw Object.assign(new Error('still busy'), { code: 'EBUSY' })
+    },
+    sleep: () => {},
+  }), { code: 'EBUSY' })
+  assert.equal(readFileSync(file, 'utf8'), 'first\n')
+  assert.deepEqual(readdirSync(dir), ['state.json'])
+
+  let nonRetryAttempts = 0
+  assert.throws(() => writeTextFile(file, 'third\n', {
+    rename() {
+      nonRetryAttempts++
+      throw Object.assign(new Error('not retriable'), { code: 'EXDEV' })
+    },
+    sleep: () => {},
+  }), { code: 'EXDEV' })
+  assert.equal(nonRetryAttempts, 1)
+  assert.deepEqual(readdirSync(dir), ['state.json'])
 })
