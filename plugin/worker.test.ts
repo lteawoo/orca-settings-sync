@@ -826,3 +826,67 @@ test('multi-step payload list capping preserves the exact omitted count', () => 
   assert.ok(match, `expected omitted sentinel, got ${sentinel}`)
   assert.equal((boundedOverwrite.changes.length - 1) + Number(match[1]), total)
 })
+
+test('sync.getState responds immediately with busy: true while a slow Git fetch is in flight', async t => {
+  const { root, store, view } = await fixture(t)
+  const remote = join(root, 'remote.git')
+  execFileSync('git', ['init', '--quiet', '--bare', remote])
+  const priorGit = {
+    GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME,
+    GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME,
+    GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL,
+    GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL,
+  }
+  process.env.GIT_AUTHOR_NAME = process.env.GIT_COMMITTER_NAME = 'test'
+  process.env.GIT_AUTHOR_EMAIL = process.env.GIT_COMMITTER_EMAIL = 'test@example.invalid'
+  t.after(() => {
+    for (const [k, v] of Object.entries(priorGit)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  })
+
+  const init = await view.request('sync.init', { type: 'git', url: remote, branch: 'main' })
+  assert.equal(init.error, undefined)
+
+  // Wrap git-upload-pack so git fetch pauses until the test releases it (with a 1s fallback timeout).
+  const startedFile = join(root, 'git-fetch-started')
+  const releaseFile = join(root, 'git-fetch-release')
+  const helper = join(root, 'slow-upload-pack.cjs')
+  writeFileSync(helper, `
+const fs = require('node:fs')
+const { spawnSync } = require('node:child_process')
+fs.writeFileSync(${JSON.stringify(startedFile)}, '1')
+const deadline = Date.now() + 1000
+const buf = new Int32Array(new SharedArrayBuffer(4))
+while (!fs.existsSync(${JSON.stringify(releaseFile)}) && Date.now() < deadline) {
+  Atomics.wait(buf, 0, 0, 20)
+}
+const res = spawnSync('git', ['upload-pack', ...process.argv.slice(2)], { stdio: 'inherit', windowsHide: true })
+process.exit(res.status ?? 1)
+`)
+  const uploadPackCmd = `"${process.execPath.replaceAll('\\', '/')}" "${helper.replaceAll('\\', '/')}"`
+  execFileSync('git', ['config', 'remote.origin.uploadpack', uploadPackCmd], { cwd: store.gitDir })
+
+  let checkDone = false
+  const checkPromise = view.request('sync.check').then(res => {
+    checkDone = true
+    return res
+  })
+
+  const waitDeadline = Date.now() + 5000
+  while (!existsSync(startedFile) && !checkDone && Date.now() < waitDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(existsSync(startedFile), true, 'slow git upload-pack stub should have started')
+  assert.equal(checkDone, false, 'worker event loop must not block while git fetch is running')
+
+  const during = await view.request('sync.getState')
+  assert.equal(during.busy, true)
+  assert.equal(checkDone, false)
+
+  writeFileSync(releaseFile, '1')
+  const finished = await checkPromise
+  assert.equal(finished.busy, false)
+  assert.equal(finished.error, undefined)
+})
